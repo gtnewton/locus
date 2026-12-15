@@ -81,7 +81,7 @@ Each item launches one app and expects one window back.
 
 | Key | Meaning |
 |---|---|
-| `argv` | Command and arguments, e.g. `["code", "--new-window", "~/proj/foo"]`. There is no shell. `~` is expanded only when it is the whole argument or starts it as `~/`. |
+| `argv` | Command and arguments, e.g. `["code", "--ozone-platform=x11", "--new-window", "~/proj/foo"]` (see the Electron limitation below for why). There is no shell. `~` is expanded only when it is the whole argument or starts it as `~/`. |
 | `app` | Instead of `argv`: a desktop file ID, e.g. `"org.gnome.Nautilus"` (`.desktop` optional). |
 | `uris` | With `app`: URIs or files to open. |
 | `match` | Regex on the app name, as for rules. Required. |
@@ -114,6 +114,10 @@ Layout-level keys:
   - Items with a `title` pattern ignore it, so it's left unclaimed and unplaced, and **Close windows…** doesn't touch it. It does no harm here.
   - Without a `title`, it could take an item's slot (as with Firefox above). Give VS Code items a `title`.
   - If it gets in the way on another machine, set `"window.restoreWindows": "none"` in VS Code's settings.
+- Electron and Chromium apps running natively on Wayland (VS Code, Chrome and other Electron apps) can be thrown off their place the first time focus changes after placement. Seen 2026-12-15 with VS Code on GNOME Shell 46 (Mutter 46.2): one click moved both VS Code windows off the centre monitor, one to each side monitor.
+  - Cause: when focus changes, Mutter sends the app a new configure that still carries the last position requested for the window. The app redraws (and resizes itself by a pixel), and Mutter then moves the window. No extension is involved, and Locus can't reliably put the window back.
+  - Fix: launch the app under XWayland with `--ozone-platform=x11` in `argv`. Under X11, VS Code also commits exactly the slot size, without the extra pixel.
+  - VS Code (like Chrome) is single-instance, so the flag only takes effect when the command starts the first instance. If the app is already running on Wayland, opened from the dock or a terminal, its windows will still jump. To fix that as well, add the flag to the app's desktop file. Copy it to `~/.local/share/applications/` and edit its `Exec=` lines.
 - Layouts that launch onto `"new"` start one at a time. Each waits until the previous one has a window on its workspace, or until that layout's `claimMs` runs out. This stops two layouts taking the same empty workspace, and stops GNOME removing a reserved workspace while it is still empty.
 - Instances live in the shell's memory. Disabling the extension, or logging out, forgets them. The windows stay where they are. Locking the screen doesn't: Locus stays enabled while the screen is locked (the `unlock-dialog` session mode in `metadata.json`).
 

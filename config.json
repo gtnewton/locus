@@ -36,13 +36,13 @@
       "workspace": "new",
       "items": [
         {
-          "argv": ["code", "--new-window", "~/src/locus"],
+          "argv": ["code", "--ozone-platform=x11", "--new-window", "~/src/locus"],
           "match": "^(code|com\\.microsoft\\.VSCode)$",
           "title": "(^| - )locus - ",
           "slot": { "monitor": "centre", "width": "50%" }
         },
         {
-          "argv": ["code", "--new-window", "~/src/website"],
+          "argv": ["code", "--ozone-platform=x11", "--new-window", "~/src/website"],
           "match": "^(code|com\\.microsoft\\.VSCode)$",
           "title": "(^| - )website - ",
           "slot": { "monitor": "centre", "x": "50%", "width": "50%" }
