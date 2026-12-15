@@ -55,12 +55,14 @@ async function setup(opts = {}) {
         files: {[CONFIG_PATH]: JSON.stringify(opts.config ?? CONFIG)},
         ...opts,
     });
+    opts.beforeEnable?.(env);
     globalThis.__mocks = env.mocks;
     globalThis.global = env.global;
     Object.assign(console, env.captureConsole);
     const code = SRC
         .replace(/^import (\w+) from 'gi:\/\/\w+';$/gm, 'const $1 = globalThis.__mocks.$1;')
         .replace(/^import \{Extension\} from '[^']+';$/m, 'const {Extension} = globalThis.__mocks;')
+        .replace(/^import \* as (\w+) from 'resource:[^']+';$/gm, 'const $1 = globalThis.__mocks.$1;')
         + `\n// load ${++loadCount}`;
     if (/^import /m.test(code))
         throw new Error('an import was not rewritten');
@@ -109,6 +111,10 @@ function noLeaks(name, env) {
     env.ext.disable();
     eq(`${name}: sources after disable`, env.sourceCount(), 0);
     eq(`${name}: display handlers after disable`, env.global.display.handlerCount(), 0);
+    eq(`${name}: shell handlers after disable`,
+        env.Main.sessionMode.handlerCount() + env.Main.layoutManager.handlerCount(), 0);
+    eq(`${name}: indicator removed`, Object.keys(env.Main.panel.statusArea), []);
+    check(`${name}: no dialog left open`, env.dialogs.every(d => d.state !== 'open'));
     const winHandlers = env.windows.reduce((n, w) => n + w.handlerCount() + (w.actor?.handlerCount() ?? 0), 0);
     eq(`${name}: window handlers after disable`, winHandlers, 0);
     check(`${name}: D-Bus unexported`, !env.dbus.exported);
@@ -407,6 +413,156 @@ const scenarios = {
                 /thunderbird "Inbox": ended out of place at 6400,0 800x600; wanted 725,360 1765x1440/.test(m)));
         check('no "settled" for a window out of place', !env.logs.some(([, m]) => /settled at/.test(m)));
         noLeaks('stubbornWindow', env);
+    },
+
+    async menuStructure() {
+        const env = await setup();
+        eq('indicator in the panel', Object.keys(env.Main.panel.statusArea), ['locus@local']);
+        env.menuActivate('proj');
+        eq('menu launched proj', env.dbusCall('List').map(r => r[0]), ['proj-1']);
+        env.Main.panel.statusArea['locus@local'].menu.open();
+        eq('menu while windows are expected', env.menuText(), [
+            '-- Launch', 'proj', 'xml', 'partial', 'nowin', 'fixed',
+            '-- Running', 'proj-1 · workspace 2 · 0 windows · 3 expected',
+            '  Go to workspace', '  Release (leave windows open)', '  Cancel launch',
+            '--', 'Reload config',
+        ]);
+        openSettled(env, {cls: 'org.gnome.Ptyxis'});
+        env.Main.panel.statusArea['locus@local'].menu.close();
+        env.Main.panel.statusArea['locus@local'].menu.open();
+        eq('menu rebuilt on open', env.menuText()[7], 'proj-1 · workspace 2 · 1 window · 2 expected');
+        eq('close item once it has a window', env.menuText()[10], '  Close windows…');
+
+        env.wm.active = env.wm.list[0];
+        env.menuActivate('proj-1 · workspace 2 · 1 window · 2 expected', 'Go to workspace');
+        check('Go to workspace activates it', env.wm.active === env.wm.list[1]);
+
+        env.files[CONFIG_PATH] = '{not json';
+        env.menuActivate('Reload config');
+        eq('menu error becomes a notification', env.notifications.map(n => n[0]), ['Locus: cannot reload config.json']);
+        noLeaks('menuStructure', env);
+    },
+
+    async menuNoLayouts() {
+        const env = await setup({files: {}});
+        env.Main.panel.statusArea['locus@local'].menu.open();
+        eq('placeholder when there are no layouts', env.menuText(), ['-- Launch', 'No layouts in config.json', '--', 'Reload config']);
+        check('placeholder insensitive', !env.Main.panel.statusArea['locus@local'].menu.items[1].sensitive);
+        noLeaks('menuNoLayouts', env);
+    },
+
+    async menuCancelAndRelease() {
+        const env = await setup();
+        env.dbusCall('Launch', 'nowin');
+        env.menuActivate('nowin-1 · workspace 2 · 0 windows · 1 expected', 'Cancel launch');
+        eq('cancelled without a dialog', [env.dbusCall('List'), env.dialogs.length], [[], 0]);
+
+        env.dbusCall('Launch', 'proj');
+        const t = openSettled(env, {cls: 'org.gnome.Ptyxis'});
+        env.menuActivate('proj-2 · workspace 2 · 1 window · 2 expected', 'Release (leave windows open)');
+        eq('released from the menu', env.dbusCall('List'), []);
+        check('released window left open', t.deleted === 0);
+        noLeaks('menuCancelAndRelease', env);
+    },
+
+    async confirmClose() {
+        const env = await setup();
+        env.dbusCall('Launch', 'proj');
+        const t1 = openSettled(env, {cls: 'org.gnome.Ptyxis', title: 'build'});
+        const t2 = openSettled(env, {cls: 'org.gnome.Ptyxis', title: ''});
+        const row = 'proj-1 · workspace 2 · 2 windows · 1 expected';
+
+        env.menuActivate(row, 'Close windows…');
+        const d1 = env.dialogs.at(-1);
+        eq('dialog open', d1.state, 'open');
+        eq('nothing closed before confirming', [t1.deleted, t2.deleted], [0, 0]);
+        check('dialog names the instance and warns about terminals',
+            d1.texts()[0] === 'Close proj-1?' && /Terminals end whatever is running/.test(d1.texts()[1]));
+        eq('dialog lists the windows', d1.texts().slice(2), ['2 windows', 'build', 'org.gnome.Ptyxis', '(untitled)', 'org.gnome.Ptyxis']);
+        eq('Escape cancels', d1.buttons.find(b => b.label === 'Cancel').key, 0xff1b);
+        d1.press('Cancel');
+        eq('cancel closes nothing', [d1.state, t1.deleted, t2.deleted], ['closed', 0, 0]);
+
+        env.menuActivate(row, 'Close windows…');
+        const d2 = env.dialogs.at(-1);
+        // A window claimed while the dialog is open wasn't listed: keep it.
+        const ff = openSettled(env, {cls: 'firefox'});
+        d2.press('Close windows');
+        eq('listed windows asked to close', [t1.deleted, t2.deleted], [1, 1]);
+        eq('window claimed after the dialog opened left alone', ff.deleted, 0);
+
+        // Confirming after the instance ended does nothing.
+        env.menuActivate('proj-1 · workspace 2 · 3 windows', 'Close windows…');
+        const d3 = env.dialogs.at(-1);
+        env.dbusCall('Release', 'proj-1');
+        d3.press('Close windows');
+        eq('no close after the instance ended', [t1.deleted, ff.deleted, env.notifications], [1, 0, []]);
+        noLeaks('confirmClose', env);
+    },
+
+    async lockKeepsState() {
+        const env = await setup();
+        env.dbusCall('Launch', 'proj');
+        const t = openSettled(env, {cls: 'org.gnome.Ptyxis'});
+        env.menuActivate('proj-1 · workspace 2 · 1 window · 2 expected', 'Close windows…');
+        const ind = env.Main.panel.statusArea['locus@local'];
+        ind.menu.open();
+        env.setLocked(true);
+        check('indicator hidden while locked', !ind.visible);
+        check('menu closed on lock', !ind.menu.isOpen);
+        eq('dialog closed on lock', env.dialogs[0].state, 'closed');
+        eq('nothing closed by locking', t.deleted, 0);
+        env.setLocked(false);
+        check('indicator back after unlock', ind.visible);
+        eq('instance survives the lock', env.dbusCall('List').map(r => r[0]), ['proj-1']);
+        noLeaks('lockKeepsState', env);
+    },
+
+    async disableWithDialogOpen() {
+        const env = await setup();
+        env.dbusCall('Launch', 'proj');
+        openSettled(env, {cls: 'org.gnome.Ptyxis'});
+        env.menuActivate('proj-1 · workspace 2 · 1 window · 2 expected', 'Close windows…');
+        noLeaks('disableWithDialogOpen', env);
+    },
+
+    async autostartAtLogin() {
+        const config = {...CONFIG, autostart: ['proj', 'missing', 'broken', 'nowin']};
+        const env = await setup({config, beforeEnable: e => (e.Main.layoutManager._startingUp = true)});
+        eq('nothing launched while the shell starts up', env.launches.length, 0);
+        check('unknown and broken layouts reported',
+            ['missing', 'broken'].every(n => env.logs.some(([l, m]) => l === 'error' && m.includes(`autostart: no usable layout named "${n}"`))));
+        env.Main.layoutManager._startingUp = false;
+        env.Main.layoutManager.emit('startup-complete');
+        eq('autostart launched at startup-complete', env.dbusCall('List').map(r => r[0]), ['proj-1', 'nowin-2']);
+        eq('startup handler gone', env.Main.layoutManager.handlerCount(), 0);
+        env.ext.disable();
+        env.ext.enable();
+        eq('not again on re-enable', env.launches.length, 3);
+        noLeaks('autostartAtLogin', env);
+    },
+
+    async autostartWhenEnabledLater() {
+        const env = await setup({config: {...CONFIG, autostart: ['xml']}});
+        eq('launched at once when the shell is up', env.dbusCall('List').map(r => r[0]), ['xml-1']);
+        noLeaks('autostartWhenEnabledLater', env);
+    },
+
+    async autostartDisabledBeforeStartup() {
+        const env = await setup({config: {...CONFIG, autostart: ['xml']},
+            beforeEnable: e => (e.Main.layoutManager._startingUp = true)});
+        env.ext.disable();
+        env.Main.layoutManager._startingUp = false;
+        env.ext.enable();
+        eq('still runs if it never got the chance', env.dbusCall('List').map(r => r[0]), ['xml-1']);
+        noLeaks('autostartDisabledBeforeStartup', env);
+    },
+
+    async autostartNotAnArray() {
+        const env = await setup({config: {...CONFIG, autostart: 'proj'}});
+        eq('nothing launched', env.launches.length, 0);
+        check('error logged', env.logs.some(([l, m]) => l === 'error' && /"autostart" must be an array/.test(m)));
+        noLeaks('autostartNotAnArray', env);
     },
 
     async dialogsIgnored() {

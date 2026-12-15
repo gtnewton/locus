@@ -3,6 +3,7 @@
   "log": true,
   "guardMs": 4000,
   "claimMs": 15000,
+  "autostart": [],
   "rules": [
     {
       "match": "^thunderbird",

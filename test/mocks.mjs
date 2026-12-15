@@ -368,14 +368,239 @@ export function makeEnv({legacy = true, files = {}, apps = []} = {}) {
         constructor(metadata) {
             this.metadata = metadata;
         }
+
+        get uuid() {
+            return this.metadata.uuid;
+        }
     }
+
+    // ---- shell UI: just enough to drive the menu and the dialog ----
+
+    class Actor extends Emitter {
+        constructor(props = {}) {
+            super();
+            Object.assign(this, {visible: true, children: [], destroyed: false}, props);
+        }
+
+        add_child(c) {
+            this.children.push(c);
+        }
+
+        destroy() {
+            this.destroyed = true;
+            this.emit('destroy');
+        }
+    }
+
+    class MenuItem extends Actor {
+        constructor(label = '', kind = 'item') {
+            super({label, kind, sensitive: true});
+        }
+
+        setSensitive(v) {
+            this.sensitive = v;
+        }
+
+        activate() {
+            if (!this.sensitive)
+                throw new Error(`activate on insensitive item "${this.label}"`);
+            this.emit('activate');
+        }
+    }
+
+    class Menu extends Emitter {
+        constructor() {
+            super();
+            this.items = [];
+            this.isOpen = false;
+        }
+
+        addMenuItem(item) {
+            this.items.push(item);
+        }
+
+        addAction(title, cb) {
+            const item = new MenuItem(title, 'action');
+            item.connect('activate', () => cb());
+            this.addMenuItem(item);
+            return item;
+        }
+
+        removeAll() {
+            for (const i of this.items)
+                i.destroy();
+            this.items = [];
+        }
+
+        // As in the shell (popupMenu.js): a menu with no visible
+        // non-separator item refuses to open and emits nothing.
+        isEmpty() {
+            return !this.items.some(i => i.kind !== 'separator' && i.visible);
+        }
+
+        open() {
+            if (this.isOpen || this.isEmpty())
+                return;
+            this.isOpen = true;
+            this.emit('open-state-changed', true);
+        }
+
+        close() {
+            if (!this.isOpen)
+                return;
+            this.isOpen = false;
+            this.emit('open-state-changed', false);
+        }
+    }
+
+    const PopupMenu = {
+        PopupSeparatorMenuItem: class extends MenuItem {
+            constructor(text = '') {
+                super(text, 'separator');
+            }
+        },
+        PopupSubMenuMenuItem: class extends MenuItem {
+            constructor(text) {
+                super(text, 'submenu');
+                this.menu = new Menu();
+            }
+        },
+    };
+
+    const PanelMenu = {
+        Button: class extends Actor {
+            constructor(_align, name, _dontCreateMenu) {
+                super({name});
+                this.menu = new Menu();
+            }
+        },
+    };
+
+    env.dialogs = [];
+    const ModalDialog = {
+        ModalDialog: class extends Actor {
+            constructor() {
+                super({state: 'new', buttons: []});
+                this.contentLayout = new Actor();
+                env.dialogs.push(this);
+            }
+
+            addButton(info) {
+                this.buttons.push(info);
+            }
+
+            open() {
+                this.state = 'open';
+            }
+
+            close() {
+                if (this.state !== 'open')
+                    return;
+                this.state = 'closed';
+                this.emit('closed');
+                this.destroy();
+            }
+
+            press(label) {
+                const b = this.buttons.find(x => x.label === label);
+                if (!b)
+                    throw new Error(`no button "${label}"`);
+                b.action();
+            }
+
+            // The texts shown, for checks.
+            texts() {
+                const out = [];
+                const walk = a => {
+                    for (const k of ['title', 'description'])
+                        if (a[k] !== undefined)
+                            out.push(a[k]);
+                    for (const c of a.children ?? [])
+                        walk(c);
+                    if (a.list)
+                        walk(a.list);
+                };
+                walk(this.contentLayout);
+                return out;
+            }
+        },
+    };
+
+    const Dialog = {
+        MessageDialogContent: class extends Actor {},
+        ListSection: class extends Actor {
+            constructor(props) {
+                super(props);
+                this.list = new Actor();
+            }
+        },
+        ListSectionItem: class extends Actor {},
+    };
+
+    const sessionMode = new Emitter();
+    sessionMode.isLocked = false;
+    const layoutManager = new Emitter();
+    layoutManager._startingUp = false;
+    env.notifications = [];
+    const Main = {
+        panel: {
+            statusArea: {},
+            addToStatusArea(role, ind) {
+                if (this.statusArea[role])
+                    throw new Error(`role ${role} taken`);
+                this.statusArea[role] = ind;
+                ind.connect('destroy', () => delete this.statusArea[role]);
+                return ind;
+            },
+        },
+        sessionMode,
+        layoutManager,
+        notifyError: (title, body) => env.notifications.push([title, body]),
+    };
+    env.Main = Main;
+    env.setLocked = locked => {
+        sessionMode.isLocked = locked;
+        sessionMode.emit('updated');
+    };
+    // The menu as text, one line per item; submenu items indented.
+    env.menuText = () => {
+        const ind = Main.panel.statusArea['locus@local'];
+        const lines = [];
+        for (const i of ind.menu.items) {
+            lines.push(i.kind === 'separator' ? `-- ${i.label}`.trimEnd() : i.label);
+            for (const j of i.menu?.items ?? [])
+                lines.push(`  ${j.label}`);
+        }
+        return lines;
+    };
+    // Open the menu and activate the item with this label path.
+    env.menuActivate = (...path) => {
+        const ind = Main.panel.statusArea['locus@local'];
+        ind.menu.close();
+        ind.menu.open();
+        let items = ind.menu.items;
+        let item;
+        for (const label of path) {
+            item = items.find(i => i.label === label);
+            if (!item)
+                throw new Error(`no menu item "${label}" in ${JSON.stringify(items.map(i => i.label))}`);
+            items = item.menu?.items ?? [];
+        }
+        item.activate();
+        ind.menu.close();
+    };
 
     env.global = {
         display,
         workspace_manager: wm,
         create_app_launch_context: (time, ws) => ({time, ws}),
     };
-    env.mocks = {GLib, Gio, Meta, Mtk, Extension};
+    const St = {
+        Icon: class extends Actor {},
+    };
+    const Clutter = {KEY_Escape: 0xff1b};
+
+    env.mocks = {GLib, Gio, Meta, Mtk, St, Clutter, Extension, Main, PanelMenu, PopupMenu, ModalDialog, Dialog};
     env.captureConsole = {
         log: m => logs.push(['log', m]),
         warn: m => logs.push(['warn', m]),

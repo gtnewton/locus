@@ -5,6 +5,8 @@ A GNOME Shell extension (`locus@local`) for Wayland, GNOME 46–51. It does two 
 - **Passive rules:** when a chosen app opens a window, it puts the window at a fixed position and size, or maximizes it on a given monitor.
 - **Layouts:** a named set of apps, launched together onto one workspace and placed. Each running copy is an *instance* that can be closed or released as a unit.
 
+Layouts are launched and closed from a top-bar menu or over D-Bus. Some can start at login.
+
 On Wayland, only the compositor can place a top-level window, so this has to run inside the shell. `wmctrl`, `xdotool` and `--geometry` don't work.
 
 ## Files
@@ -37,6 +39,7 @@ gdbus call --session --dest org.gnome.Shell --object-path /io/github/gtnewton/Lo
   "log": true,
   "guardMs": 4000,
   "claimMs": 15000,
+  "autostart": [ "<layout>", ... ],
   "rules":   [ { "match": "<regex>", "slots": [ <slot>, ... ] } ],
   "layouts": { "<name>": { "workspace": "new", "activate": true, "items": [ <item>, ... ] } }
 }
@@ -44,6 +47,7 @@ gdbus call --session --dest org.gnome.Shell --object-path /io/github/gtnewton/Lo
 
 - `guardMs`: how long a newly placed window is held in place while the app and Mutter settle.
 - `claimMs`: how long a launched layout item waits for its window.
+- `autostart`: layouts to launch at login, in order. See [Autostart](#autostart).
 
 ### Matching
 
@@ -106,8 +110,33 @@ Layout-level keys:
   - Its expectation stays open for `claimMs`. Any matching window in that time, such as a Thunderbird compose window, can be claimed.
   - Keep single-instance apps out of layouts. Use a sticky passive rule instead.
 - When Firefox isn't running, its session restore can open several windows. The first one to appear is claimed, and it may not be the one the layout asked for.
+- VS Code can open an extra window next to the ones a layout launches. This is its own session restore (`window.restoreWindows`, which defaults to `"all"`). Seen 2026-12-15 on GNOME Shell 46: `example` opened three VS Code windows for two items.
+  - Items with a `title` pattern ignore it, so it's left unclaimed and unplaced, and **Close windows…** doesn't touch it. It does no harm here.
+  - Without a `title`, it could take an item's slot (as with Firefox above). Give VS Code items a `title`.
+  - If it gets in the way on another machine, set `"window.restoreWindows": "none"` in VS Code's settings.
 - Layouts that launch onto `"new"` start one at a time. Each waits until the previous one has a window on its workspace, or until that layout's `claimMs` runs out. This stops two layouts taking the same empty workspace, and stops GNOME removing a reserved workspace while it is still empty.
-- Instances live in the shell's memory. Disabling the extension, or logging out, forgets them. The windows stay where they are.
+- Instances live in the shell's memory. Disabling the extension, or logging out, forgets them. The windows stay where they are. Locking the screen doesn't: Locus stays enabled while the screen is locked (the `unlock-dialog` session mode in `metadata.json`).
+
+### Autostart
+
+- Layouts in `autostart` launch once per login, after the shell has finished starting up. Layouts on `"new"` queue as usual, so each gets its own workspace.
+- They don't launch again when you unlock the screen, run `Reload`, or switch the extension off and on.
+- A name that isn't a usable layout is logged and skipped.
+- Apps that restore their own session at login, such as Firefox, can open windows at the same moment. A layout can claim one of those instead of the window it launched. See the known limitations above.
+- Use this instead of `~/.config/autostart` entries that call `gdbus`: those can run before the extension is ready.
+
+## Top-bar menu
+
+The grid icon in the top bar opens a menu:
+
+- **Launch:** one entry per layout.
+- **Running:** one entry per instance, for example `example-1 · workspace 2 · 3 windows`. "N expected" means windows not yet claimed. Each entry opens a submenu:
+  - **Go to workspace**
+  - **Release (leave windows open)**
+  - **Close windows…** opens a confirmation that lists the windows, by title and app name. Only those windows are asked to close, even if the instance claims another while the confirmation is open. An instance with no windows yet shows **Cancel launch** instead, which acts at once.
+- **Reload config**
+
+Errors from the menu appear as notifications. The menu is hidden while the screen is locked.
 
 ## Commands (D-Bus)
 
@@ -120,7 +149,7 @@ gdbus call --session --dest org.gnome.Shell --object-path /io/github/gtnewton/Lo
 | Method | Does |
 |---|---|
 | `Launch <layout>` | Starts an instance and returns its ID, e.g. `'example-1'`. |
-| `Close <instance>` | Asks each window the instance claimed to close. Editors may prompt about unsaved work; **terminals end whatever is running in them**. Windows it didn't claim are left alone. The instance ends when its last window closes. |
+| `Close <instance>` | Asks each window the instance claimed to close, **without** the menu's confirmation. Editors may prompt about unsaved work; **terminals end whatever is running in them**. Windows it didn't claim are left alone. The instance ends when its last window closes. |
 | `Release <instance>` | Stops managing the instance's windows and leaves them open. |
 | `List` | Running instances as `(id, layout, workspace number or 0, windows, windows still expected)`. |
 | `Layouts` | Layout names in the config. |
@@ -153,4 +182,4 @@ If an app moves its window just as the guard runs out (VS Code does this when it
 node test/run.mjs
 ```
 
-These run `extension.js` against the mocks in `test/mocks.mjs`, with a fake clock and a three-monitor layout in Mutter's out-of-order numbering. They check placement, claiming, title waits, the launch queue, Close, Release, Reload, both maximize APIs, and that `disable()` leaves no signal handlers or GLib sources behind. They prove the logic, not that it runs in a real shell.
+These run `extension.js` against the mocks in `test/mocks.mjs`, with a fake clock and a three-monitor layout in Mutter's out-of-order numbering. They check placement, claiming, title waits, the launch queue, Close, Release, Reload, both maximize APIs, the top-bar menu and the Close confirmation, autostart, and locking. They also check that `disable()` leaves no signal handlers, GLib sources, indicator or open dialog behind. They prove the logic, not that it runs in a real shell.

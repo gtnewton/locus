@@ -27,12 +27,28 @@
 // D-Bus, on the shell's own bus name:
 //   gdbus call --session --dest org.gnome.Shell --object-path /io/github/gtnewton/Locus \
 //     --method io.github.gtnewton.Locus.Launch default
+//
+// Top-bar menu: launch a layout, and go to, release or close (after a
+// confirmation listing the windows) a running instance.
+//
+// "autostart" in the config names layouts to launch once per login.
+//
+// metadata.json lists the "unlock-dialog" session mode so that locking the
+// screen doesn't disable the extension, which would forget every instance.
+// The menu is hidden while the screen is locked.
 
+import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import Mtk from 'gi://Mtk';
+import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Dialog from 'resource:///org/gnome/shell/ui/dialog.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
+import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 const TAG = '[locus]';
 const DEFAULT_GUARD_MS = 4000;    // how long to hold a new window in place
@@ -42,6 +58,11 @@ const ACTOR_POLL_MS = 50;
 const ACTOR_POLL_MAX = 40;
 const MAX_REAPPLY = 12;           // give up rather than fight forever
 const TOLERANCE = 2;              // px slack when comparing geometry
+
+// The shell caches this module until logout, so this outlives disable() and
+// enable(): autostart runs once per login, not again when the extension is
+// switched off and on.
+let autostartDone = false;
 
 const DBUS_PATH = '/io/github/gtnewton/Locus';
 const DBUS_IFACE = `
@@ -166,6 +187,10 @@ function describeItem(item) {
     return item.app ?? item.argv.join(' ');
 }
 
+function plural(n, word) {
+    return `${n} ${word}${n === 1 ? '' : 's'}`;
+}
+
 export default class Locus extends Extension {
     enable() {
         try {
@@ -174,7 +199,7 @@ export default class Locus extends Extension {
             console.error(`${TAG} ${e.message}`);
             this._config = {
                 guardMs: DEFAULT_GUARD_MS, claimMs: DEFAULT_CLAIM_MS,
-                log: false, rules: [], layouts: new Map(),
+                log: false, rules: [], layouts: new Map(), autostart: [],
             };
         }
         this._slots = this._config.rules.map(r => new Array(r.slots.length).fill(null));
@@ -204,9 +229,53 @@ export default class Locus extends Extension {
             Reload: () => this._reload(),
         });
         this._dbus.export(Gio.DBus.session, DBUS_PATH);
+
+        this._dialog = null;
+        this._indicator = new PanelMenu.Button(0.0, 'Locus', false);
+        this._indicator.add_child(new St.Icon({
+            icon_name: 'view-grid-symbolic',
+            style_class: 'system-status-icon',
+        }));
+        // Built afresh on each open, so it always shows the current state.
+        // Also built once now: PopupMenu.open() refuses an empty menu before
+        // it emits open-state-changed, so a menu filled only on open never
+        // opens. It is never empty after this ("Reload config" is always
+        // there).
+        this._indicator.menu.connect('open-state-changed', (_m, open) => {
+            if (open)
+                this._buildMenu();
+        });
+        this._buildMenu();
+        Main.panel.addToStatusArea(this.uuid, this._indicator);
+        this._sessionId = Main.sessionMode.connect('updated', () => this._syncLocked());
+        this._syncLocked();
+
+        // At login the extension is enabled before the shell has finished
+        // starting up; launching then can race the startup animation.
+        this._startupId = 0;
+        if (!autostartDone) {
+            if (Main.layoutManager._startingUp) {
+                this._startupId = Main.layoutManager.connect('startup-complete', () => {
+                    Main.layoutManager.disconnect(this._startupId);
+                    this._startupId = 0;
+                    this._autostart();
+                });
+            } else {
+                this._autostart();
+            }
+        }
     }
 
     disable() {
+        if (this._startupId)
+            Main.layoutManager.disconnect(this._startupId);
+        this._startupId = 0;
+        if (this._sessionId)
+            Main.sessionMode.disconnect(this._sessionId);
+        this._sessionId = 0;
+        this._closeDialog();
+        this._indicator?.destroy();
+        this._indicator = null;
         this._dbus?.unexport();
         this._dbus = null;
         for (const id of this._displayIds ?? [])
@@ -259,13 +328,36 @@ export default class Locus extends Extension {
                 console.error(`${TAG} ${e.message}; skipping the layout`);
             }
         }
+        const autostart = [];
+        if (parsed.autostart !== undefined && !Array.isArray(parsed.autostart)) {
+            console.error(`${TAG} "autostart" must be an array of layout names; ignoring it`);
+        } else {
+            for (const name of parsed.autostart ?? []) {
+                if (layouts.has(name))
+                    autostart.push(name);
+                else
+                    console.error(`${TAG} autostart: no usable layout named "${name}"; skipping it`);
+            }
+        }
         return {
             guardMs: Number(parsed.guardMs) || DEFAULT_GUARD_MS,
             claimMs: Number(parsed.claimMs) || DEFAULT_CLAIM_MS,
             log: !!parsed.log,
             rules,
             layouts,
+            autostart,
         };
+    }
+
+    _autostart() {
+        autostartDone = true;
+        for (const name of this._config.autostart) {
+            try {
+                this._log(`autostart: ${this._launch(name)}`);
+            } catch (e) {
+                console.error(`${TAG} autostart ${name}: ${e.message}`);
+            }
+        }
     }
 
     // Layouts take effect at the next Launch. Passive slot bookkeeping starts
@@ -501,10 +593,11 @@ export default class Locus extends Extension {
     // Ask every window the instance claimed to close: editors may prompt
     // about unsaved work, terminals end whatever runs in them. Only claimed
     // windows: a window the app reused, or one opened by hand, is not closed.
+    // With `only`, just those of them (the ones a confirmation listed).
     // The instance ends when its last window has gone.
-    _close(arg) {
+    _close(arg, only = null) {
         const inst = this._resolveInstance(arg);
-        const wins = [...inst.windows];
+        const wins = [...inst.windows].filter(w => !only || only.has(w));
         this._cancelExpectations(inst);
         if (inst.queued || wins.length === 0) {
             this._endInstance(inst, 'closed');
@@ -531,13 +624,133 @@ export default class Locus extends Extension {
     // (instance, layout, workspace number from 1 or 0 if none, windows,
     // windows still expected)
     _list() {
-        return [...this._instances.values()].map(i => [
-            i.id,
-            i.layout.name,
-            i.workspace && this._workspaceAlive(i.workspace) ? i.workspace.index() + 1 : 0,
-            i.windows.size,
-            i.queued ? i.layout.items.length : i.pending,
-        ]);
+        return [...this._instances.values()].map(i => this._summary(i));
+    }
+
+    _summary(inst) {
+        return [
+            inst.id,
+            inst.layout.name,
+            inst.workspace && this._workspaceAlive(inst.workspace) ? inst.workspace.index() + 1 : 0,
+            inst.windows.size,
+            inst.queued ? inst.layout.items.length : inst.pending,
+        ];
+    }
+
+    // ---- top-bar menu --------------------------------------------------
+
+    _syncLocked() {
+        const locked = Main.sessionMode.isLocked;
+        this._indicator.visible = !locked;
+        if (locked) {
+            this._indicator.menu.close();
+            this._closeDialog();
+        }
+    }
+
+    _buildMenu() {
+        const menu = this._indicator.menu;
+        menu.removeAll();
+
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem('Launch'));
+        const names = [...this._config.layouts.keys()];
+        if (names.length === 0)
+            menu.addAction('No layouts in config.json', () => {}).setSensitive(false);
+        for (const name of names) {
+            menu.addAction(name, () =>
+                this._menuAction(`Locus: cannot launch ${name}`, () => this._launch(name)));
+        }
+
+        const insts = [...this._instances.values()];
+        if (insts.length > 0)
+            menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem('Running'));
+        for (const inst of insts) {
+            const [id, , ws, wins, expected] = this._summary(inst);
+            const parts = [id];
+            if (inst.queued)
+                parts.push('queued');
+            else if (ws)
+                parts.push(`workspace ${ws}`);
+            parts.push(plural(wins, 'window'));
+            if (expected)
+                parts.push(`${expected} expected`);
+            const sub = new PopupMenu.PopupSubMenuMenuItem(parts.join(' · '));
+            if (ws) {
+                sub.menu.addAction('Go to workspace', () =>
+                    inst.workspace.activate(global.display.get_current_time_roundtrip()));
+            }
+            sub.menu.addAction('Release (leave windows open)', () =>
+                this._menuAction(`Locus: cannot release ${id}`, () => this._release(inst.id)));
+            sub.menu.addAction(wins > 0 ? 'Close windows…' : 'Cancel launch', () => {
+                if (wins > 0)
+                    this._confirmClose(inst);
+                else
+                    this._menuAction(`Locus: cannot close ${id}`, () => this._close(inst.id));
+            });
+            menu.addMenuItem(sub);
+        }
+
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        menu.addAction('Reload config', () =>
+            this._menuAction('Locus: cannot reload config.json', () => this._reload()));
+    }
+
+    // A menu action's error goes to a notification; there is no D-Bus
+    // caller to return it to.
+    _menuAction(title, fn) {
+        try {
+            fn();
+        } catch (e) {
+            Main.notifyError(title, e.message);
+        }
+    }
+
+    // The D-Bus Close acts at once; from the menu, show which windows will
+    // be asked to close first. Only the windows listed here are closed, even
+    // if the instance claims another while the dialog is open.
+    _confirmClose(inst) {
+        this._closeDialog();
+        const wins = new Set(inst.windows);
+        const dialog = new ModalDialog.ModalDialog();
+        dialog.contentLayout.add_child(new Dialog.MessageDialogContent({
+            title: `Close ${inst.id}?`,
+            description: 'Each window below will be asked to close. Editors may ' +
+                'ask about unsaved work. Terminals end whatever is running in them.',
+        }));
+        const list = new Dialog.ListSection({title: plural(wins.size, 'window')});
+        for (const win of wins) {
+            list.list.add_child(new Dialog.ListSectionItem({
+                title: win.get_title() || '(untitled)',
+                description: win.get_wm_class() ?? '',
+            }));
+        }
+        dialog.contentLayout.add_child(list);
+        dialog.addButton({
+            label: 'Cancel',
+            action: () => dialog.close(global.display.get_current_time_roundtrip()),
+            key: Clutter.KEY_Escape,
+        });
+        dialog.addButton({
+            label: 'Close windows',
+            action: () => {
+                dialog.close(global.display.get_current_time_roundtrip());
+                if (this._instances?.get(inst.id) !== inst)
+                    return;   // ended meanwhile
+                this._menuAction(`Locus: cannot close ${inst.id}`, () => this._close(inst.id, wins));
+            },
+        });
+        dialog.connect('closed', () => {
+            if (this._dialog === dialog)
+                this._dialog = null;
+        });
+        this._dialog = dialog;
+        dialog.open();
+    }
+
+    _closeDialog() {
+        const dialog = this._dialog;
+        this._dialog = null;
+        dialog?.close(global.display.get_current_time_roundtrip());
     }
 
     // ---- window lifecycle ----------------------------------------------
