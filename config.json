@@ -35,13 +35,15 @@
       "workspace": "new",
       "items": [
         {
-          "argv": ["ptyxis", "--working-directory", "~/src/locus"],
-          "match": "^org\\.gnome\\.Ptyxis$",
+          "argv": ["code", "--new-window", "~/src/locus"],
+          "match": "^(code|com\\.microsoft\\.VSCode)$",
+          "title": "(^| - )locus - ",
           "slot": { "monitor": "centre", "width": "50%" }
         },
         {
-          "argv": ["ptyxis", "--working-directory", "~/src/website"],
-          "match": "^org\\.gnome\\.Ptyxis$",
+          "argv": ["code", "--new-window", "~/src/website"],
+          "match": "^(code|com\\.microsoft\\.VSCode)$",
+          "title": "(^| - )website - ",
           "slot": { "monitor": "centre", "x": "50%", "width": "50%" }
         },
         {

@@ -77,7 +77,7 @@ Each item launches one app and expects one window back.
 
 | Key | Meaning |
 |---|---|
-| `argv` | Command and arguments, e.g. `["ptyxis", "--working-directory", "~/proj/foo"]`. There is no shell. `~` is expanded only when it is the whole argument or starts it as `~/`. |
+| `argv` | Command and arguments, e.g. `["code", "--new-window", "~/proj/foo"]`. There is no shell. `~` is expanded only when it is the whole argument or starts it as `~/`. |
 | `app` | Instead of `argv`: a desktop file ID, e.g. `"org.gnome.Nautilus"` (`.desktop` optional). |
 | `uris` | With `app`: URIs or files to open. |
 | `match` | Regex on the app name, as for rules. Required. |
@@ -96,7 +96,7 @@ Layout-level keys:
 
 - Launching records one *expectation* per item. The next window whose app name (and title, if given) matches claims the oldest matching expectation. It moves to the layout's workspace and goes into the item's slot.
 - Claimed windows skip the passive rules entirely. That is how the default Firefox can sit on the right monitor while a layout's Firefox goes on the left.
-- Windows are **not** matched by process ID. Firefox, Chrome, Thunderbird and GtkApplication apps such as ptyxis pass a new launch to the copy already running.
+- Windows are **not** matched by process ID. Firefox, Chrome, Thunderbird, VS Code and GtkApplication apps such as ptyxis pass a new launch to the copy already running.
 
 **Known limitations:**
 
@@ -139,10 +139,13 @@ journalctl -o cat -b /usr/bin/gnome-shell | grep locus
 With `"log": true`, the journal records:
 
 - each rule or claim, with the slot chosen
-- each re-apply, give-up and final "settled at" geometry
+- each re-apply and give-up, and the final "settled at" geometry, naming each window by app and title
+- "grabbed by the user" when you move a window while it is still held
 - launches, queueing, expiry and instance ends
 
-Config errors, items whose window never appeared, and failed launches are logged whatever `log` is set to.
+Config errors, items whose window never appeared, failed launches, and windows that "ended out of place" (with the geometry they have and the one they should have) are logged whatever `log` is set to.
+
+If an app moves its window just as the guard runs out (VS Code does this when it restores its own window position), Locus puts it back and holds it for another `guardMs`, up to the re-apply limit.
 
 ## Tests
 

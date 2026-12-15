@@ -23,13 +23,13 @@ export function makeEnv({legacy = true, files = {}, apps = []} = {}) {
         PRIORITY_DEFAULT: 0,
         PRIORITY_DEFAULT_IDLE: 200,
         SOURCE_REMOVE: false,
-        timeout_add(_prio, ms, fn) {
+        timeout_add(prio, ms, fn) {
             const id = nextId++;
-            sources.set(id, {due: now + ms, fn});
+            sources.set(id, {due: now + ms, prio, fn});
             return id;
         },
-        idle_add(_prio, fn) {
-            return GLib.timeout_add(0, 0, fn);
+        idle_add(prio, fn) {
+            return GLib.timeout_add(prio, 0, fn);
         },
         source_remove(id) {
             if (!sources.delete(id))
@@ -47,6 +47,8 @@ export function makeEnv({legacy = true, files = {}, apps = []} = {}) {
     };
 
     // Run every source due within ms, in order; callbacks may add more.
+    // Sources due at the same moment run by priority (lower first), as in
+    // GLib: a ready timer at PRIORITY_DEFAULT beats a ready idle.
     env.tick = (ms = 0) => {
         const end = now + ms;
         for (let guard = 0; ; guard++) {
@@ -54,7 +56,10 @@ export function makeEnv({legacy = true, files = {}, apps = []} = {}) {
                 throw new Error('tick: runaway sources');
             let best = null;
             for (const [id, s] of sources) {
-                if (s.due <= end && (!best || s.due < best[1].due))
+                if (s.due > end)
+                    continue;
+                if (!best || s.due < best[1].due ||
+                    (s.due === best[1].due && s.prio < best[1].prio))
                     best = [id, s];
             }
             if (!best)

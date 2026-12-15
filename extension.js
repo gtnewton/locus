@@ -191,7 +191,7 @@ export default class Locus extends Extension {
             global.display.connect('grab-op-begin', (_d, win) => {
                 const st = win ? this._tracked.get(win) : null;
                 if (st)
-                    this._endGuard(st);
+                    this._endGuard(st, true);
             }),
         ];
 
@@ -420,7 +420,7 @@ export default class Locus extends Extension {
         st.inst = inst;
         st.slot = item.slot;
         inst.windows.add(st.win);
-        this._log(`${st.win.get_wm_class()}: claimed by ${inst.id} (${describeItem(item)})`);
+        this._log(`${this._name(st)}: claimed by ${inst.id} (${describeItem(item)})`);
         this._toWorkspace(st);
         if (inst.pending === 0)
             this._removeSource(inst, 'expiryId');
@@ -688,9 +688,13 @@ export default class Locus extends Extension {
 
         this._apply(st);
 
+        this._armGuardTimer(st);
+    }
+
+    _armGuardTimer(st) {
         st.timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this._config.guardMs, () => {
             st.timeoutId = 0;
-            this._endGuard(st);
+            this._guardExpired(st);
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -700,20 +704,42 @@ export default class Locus extends Extension {
             return;
         st.idleId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
             st.idleId = 0;
-            if (st.guarding && !this._inPlace(st)) {
-                if (st.count++ < MAX_REAPPLY) {
-                    this._log(`${st.win.get_wm_class()}: moved away, re-applying (${st.count})`);
-                    this._apply(st);
-                } else {
-                    this._log(`${st.win.get_wm_class()}: giving up after ${MAX_REAPPLY} tries`);
-                    this._endGuard(st);
-                }
-            }
+            if (st.guarding && !this._inPlace(st))
+                this._reapply(st, 'moved away');
             return GLib.SOURCE_REMOVE;
         });
     }
 
-    _endGuard(st) {
+    // Put the window back, or give up once MAX_REAPPLY is spent.
+    // Returns false when it gave up.
+    _reapply(st, why) {
+        if (st.count++ < MAX_REAPPLY) {
+            this._log(`${this._name(st)}: ${why}, re-applying (${st.count})`);
+            this._apply(st);
+            return true;
+        }
+        this._log(`${this._name(st)}: giving up after ${MAX_REAPPLY} tries`);
+        this._endGuard(st);
+        return false;
+    }
+
+    // The guard's time is up. A move in the same main-loop pass queues an
+    // idle check that a ready timer always beats, so check here before
+    // letting go; if the window was moved, put it back and guard again.
+    _guardExpired(st) {
+        if (!st.guarding)
+            return;
+        this._removeSource(st, 'idleId');
+        if (this._inPlace(st)) {
+            this._endGuard(st);
+            return;
+        }
+        if (this._reapply(st, 'moved away at the end of the guard'))
+            this._armGuardTimer(st);
+    }
+
+    // byUser: the user grabbed the window, so where it is now is their choice.
+    _endGuard(st, byUser = false) {
         if (!st.guarding)
             return;
         st.guarding = false;
@@ -723,7 +749,26 @@ export default class Locus extends Extension {
         this._removeSource(st, 'idleId');
         this._removeSource(st, 'timeoutId');
         const r = st.win.get_frame_rect();
-        this._log(`${st.win.get_wm_class()}: settled at ${r.x},${r.y} ${r.width}x${r.height}`);
+        const at = `${r.x},${r.y} ${r.width}x${r.height}`;
+        if (byUser)
+            this._log(`${this._name(st)}: grabbed by the user at ${at}; no longer holding it`);
+        else if (this._inPlace(st))
+            this._log(`${this._name(st)}: settled at ${at}`);
+        else
+            console.warn(`${TAG} ${this._name(st)}: ended out of place at ${at}; wanted ${this._describeTarget(st)}`);
+    }
+
+    // How a window is named in the log: app name and title, so that two
+    // windows of one app can be told apart.
+    _name(st) {
+        return `${st.win.get_wm_class()} "${st.win.get_title() ?? ''}"`;
+    }
+
+    _describeTarget(st) {
+        if (st.slot.maximize)
+            return `maximized on monitor ${this._monitorFor(st.slot)}`;
+        const t = this._target(st);
+        return `${t.x},${t.y} ${t.width}x${t.height}`;
     }
 
     // ---- geometry ------------------------------------------------------

@@ -362,6 +362,53 @@ const scenarios = {
         noLeaks('modernMaximizeApi', env);
     },
 
+    // The app moves the window in the same main-loop pass as the guard's
+    // timer (seen with VS Code restoring its own bounds). The idle check
+    // queued by the move loses to the timer, so the guard must check again
+    // itself before letting go.
+    async lateMoveAtGuardEnd() {
+        const env = await setup();
+        const slot = {x: 725, y: 360, width: 1765, height: 1440};
+        const w = env.open({cls: 'thunderbird', title: 'Inbox'});
+        env.tick(1000);                                 // first frame: guard starts, due at 5000
+        eq('placed', w.rect, slot);
+        env.mocks.GLib.timeout_add(-100, 4000, () => {  // the app, at 5000, ahead of the timer
+            w.move_frame(false, 6400, 0);
+            return false;
+        });
+        env.tick(4000);
+        eq('late move put back', w.rect, slot);
+        check('re-apply logged with the title',
+            env.logs.some(([, m]) => /thunderbird "Inbox": moved away at the end of the guard, re-applying \(1\)/.test(m)));
+        check('still guarding after the late move', env.sourceCount() > 0);
+        env.tick(4000);
+        eq('guard over', env.sourceCount(), 0);
+        check('settled in its slot',
+            env.logs.some(([, m]) => /thunderbird "Inbox": settled at 725,360 1765x1440$/.test(m)));
+        noLeaks('lateMoveAtGuardEnd', env);
+    },
+
+    // An app that keeps moving itself: give up, and say it ended out of place.
+    async stubbornWindow() {
+        const env = await setup();
+        const w = env.open({cls: 'thunderbird', title: 'Inbox'});
+        const stuck = {x: 6400, y: 0, width: 800, height: 600};
+        w.rect = {...stuck};
+        w.move_frame = w.move_resize_frame = function () {
+            this.emit('position-changed');
+        };
+        env.tick(1000);
+        env.tick(60000);
+        eq('guard over', env.sourceCount(), 0);
+        check('gave up after the limit',
+            env.logs.some(([, m]) => /thunderbird "Inbox": giving up after 12 tries/.test(m)));
+        check('out-of-place warning names actual and wanted geometry',
+            env.logs.some(([l, m]) => l === 'warn' &&
+                /thunderbird "Inbox": ended out of place at 6400,0 800x600; wanted 725,360 1765x1440/.test(m)));
+        check('no "settled" for a window out of place', !env.logs.some(([, m]) => /settled at/.test(m)));
+        noLeaks('stubbornWindow', env);
+    },
+
     async dialogsIgnored() {
         const env = await setup();
         env.dbusCall('Launch', 'proj');
