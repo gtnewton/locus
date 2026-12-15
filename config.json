@@ -1,0 +1,55 @@
+{
+  "_comment": "Locus config. Install at ~/.config/locus/config.json. See README.md. Reload: gdbus call --session --dest org.gnome.Shell --object-path /io/github/gtnewton/Locus --method io.github.gtnewton.Locus.Reload",
+  "log": true,
+  "guardMs": 4000,
+  "claimMs": 15000,
+  "rules": [
+    {
+      "match": "^thunderbird",
+      "slots": [
+        { "monitor": "left", "x": 725, "y": 0, "width": 1765, "height": "100%", "sticky": true }
+      ]
+    },
+    {
+      "match": "^chrome-pommaclcbfghclhalboakcipcmmndhcj",
+      "slots": [
+        { "monitor": "left", "x": 0, "y": 0, "width": 675, "height": "100%", "sticky": true }
+      ]
+    },
+    {
+      "match": "^org\\.gnome\\.Ptyxis$",
+      "slots": [
+        { "monitor": "centre", "maximize": true }
+      ]
+    },
+    {
+      "match": "^firefox",
+      "slots": [
+        { "monitor": "right", "x": 0,   "y": 0,   "width": 1920, "height": 1080 },
+        { "monitor": "right", "x": 640, "y": 360, "width": 1920, "height": 1080 }
+      ]
+    }
+  ],
+  "layouts": {
+    "example": {
+      "workspace": "new",
+      "items": [
+        {
+          "argv": ["ptyxis", "--working-directory", "~/src/locus"],
+          "match": "^org\\.gnome\\.Ptyxis$",
+          "slot": { "monitor": "centre", "width": "50%" }
+        },
+        {
+          "argv": ["ptyxis", "--working-directory", "~/src/website"],
+          "match": "^org\\.gnome\\.Ptyxis$",
+          "slot": { "monitor": "centre", "x": "50%", "width": "50%" }
+        },
+        {
+          "argv": ["firefox", "--new-window", "about:blank"],
+          "match": "^firefox",
+          "slot": { "monitor": "left", "maximize": true }
+        }
+      ]
+    }
+  }
+}

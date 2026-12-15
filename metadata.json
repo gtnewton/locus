@@ -1,6 +1,6 @@
 {
-  "uuid": "place-windows@local",
-  "name": "Place Windows",
-  "description": "Opens chosen apps at fixed positions and sizes, read from ~/.config/place-windows/rules.json.",
+  "uuid": "locus@local",
+  "name": "Locus",
+  "description": "Named window layouts launched onto their own workspaces, plus fixed placement for chosen apps. Reads ~/.config/locus/config.json.",
   "shell-version": ["46", "47", "48", "49", "50", "51"]
 }

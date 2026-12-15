@@ -1,7 +1,18 @@
-// Place Windows — opens chosen apps at fixed geometry, then holds them there
-// for a few seconds while the app and Mutter finish settling.
+// Locus — named window layouts for GNOME Shell on Wayland, plus passive
+// placement rules for windows opened by hand.
 //
-// Rules are read from ~/.config/place-windows/rules.json on enable().
+// Configuration: ~/.config/locus/config.json, read on enable() and by the
+// D-Bus Reload method. README.md documents the format and the commands.
+//
+// Passive rules ("rules"): a new window whose app name (WM_CLASS / app_id)
+// matches a rule takes that rule's next free slot.
+//
+// Layouts ("layouts"): Launch(name) starts each item's app on one workspace
+// and expects a matching window back within claimMs. The next matching window
+// claims the expectation, moves to the layout's workspace and goes into the
+// item's slot. A claimed window skips the passive rules. Windows are never
+// matched by process ID: Firefox, Chrome, Thunderbird and GtkApplication apps
+// hand a new launch to the copy already running, so the PID never matches.
 //
 // A slot is either:
 //   monitor-relative — has "monitor": "left" | "centre" | "right" or a number
@@ -10,23 +21,51 @@
 //     its top-left. width/height default to "100%", x/y to 0.
 //   absolute — no "monitor"; x/y/width/height are logical pixels in the
 //     global layout (Settings → Displays; origin top-left of the whole area).
-// Either kind may use "maximize": true instead of a size.
+// Either kind may use "maximize": true instead of a size, and "sticky": true
+// to show the window on every workspace.
 //
-// Reload rules without logging out:
-//   gnome-extensions disable place-windows@local && gnome-extensions enable place-windows@local
+// D-Bus, on the shell's own bus name:
+//   gdbus call --session --dest org.gnome.Shell --object-path /io/github/gtnewton/Locus \
+//     --method io.github.gtnewton.Locus.Launch default
 
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import Mtk from 'gi://Mtk';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-const TAG = '[place-windows]';
-const DEFAULT_GUARD_MS = 4000;   // how long to hold a new window in place
+const TAG = '[locus]';
+const DEFAULT_GUARD_MS = 4000;    // how long to hold a new window in place
+const DEFAULT_CLAIM_MS = 15000;   // how long a launched item waits for its window
 const FIRST_FRAME_WAIT_MS = 1000; // fallback if first-frame never arrives
 const ACTOR_POLL_MS = 50;
 const ACTOR_POLL_MAX = 40;
-const MAX_REAPPLY = 12;          // give up rather than fight forever
-const TOLERANCE = 2;             // px slack when comparing geometry
+const MAX_REAPPLY = 12;           // give up rather than fight forever
+const TOLERANCE = 2;              // px slack when comparing geometry
+
+const DBUS_PATH = '/io/github/gtnewton/Locus';
+const DBUS_IFACE = `
+<node>
+  <interface name="io.github.gtnewton.Locus">
+    <method name="Launch">
+      <arg type="s" direction="in" name="layout"/>
+      <arg type="s" direction="out" name="instance"/>
+    </method>
+    <method name="Close">
+      <arg type="s" direction="in" name="instance"/>
+    </method>
+    <method name="Release">
+      <arg type="s" direction="in" name="instance"/>
+    </method>
+    <method name="List">
+      <arg type="a(ssiii)" direction="out" name="instances"/>
+    </method>
+    <method name="Layouts">
+      <arg type="as" direction="out" name="layouts"/>
+    </method>
+    <method name="Reload"/>
+  </interface>
+</node>`;
 
 // GNOME 46–48: maximize()/unmaximize() take Meta.MaximizeFlags and
 // get_maximized() returns flags. GNOME 49+ removed get_maximized() and the
@@ -50,13 +89,6 @@ function maximize(win) {
         win.maximize();
 }
 
-// 1280 → 1280; "50%" of 2560 → 1280.
-function resolveLength(v, total) {
-    if (typeof v === 'string' && v.trim().endsWith('%'))
-        return Math.round(parseFloat(v) * total / 100);
-    return Number(v) || 0;
-}
-
 function unmaximize(win) {
     if (LEGACY_MAXIMIZE)
         win.unmaximize(Meta.MaximizeFlags.BOTH);
@@ -64,11 +96,95 @@ function unmaximize(win) {
         win.unmaximize();
 }
 
-export default class PlaceWindows extends Extension {
+// 1280 → 1280; "50%" of 2560 → 1280.
+function resolveLength(v, total) {
+    if (typeof v === 'string' && v.trim().endsWith('%'))
+        return Math.round(parseFloat(v) * total / 100);
+    return Number(v) || 0;
+}
+
+// "~" or "~/x" as a whole argument; nothing else is expanded (there is no shell).
+function expandHome(arg) {
+    if (arg === '~')
+        return GLib.get_home_dir();
+    if (arg.startsWith('~/'))
+        return GLib.build_filenamev([GLib.get_home_dir(), arg.slice(2)]);
+    return arg;
+}
+
+function compilePattern(pattern, where) {
+    if (typeof pattern !== 'string' || pattern === '')
+        throw new Error(`${where}: pattern must be a non-empty string`);
+    try {
+        return new RegExp(pattern, 'i');
+    } catch (e) {
+        throw new Error(`${where}: bad pattern "${pattern}": ${e.message}`);
+    }
+}
+
+function parseItem(it, where) {
+    if (!it || typeof it !== 'object')
+        throw new Error(`${where}: must be an object`);
+    if (!it.app === !it.argv)
+        throw new Error(`${where}: needs exactly one of "app" or "argv"`);
+    if (it.argv && (!Array.isArray(it.argv) || it.argv.length === 0))
+        throw new Error(`${where}: "argv" must be a non-empty array`);
+    if (it.uris !== undefined && !Array.isArray(it.uris))
+        throw new Error(`${where}: "uris" must be an array`);
+    return {
+        app: it.app ? (it.app.endsWith('.desktop') ? it.app : `${it.app}.desktop`) : null,
+        argv: it.argv ? it.argv.map(String) : null,
+        uris: it.uris ?? [],
+        match: it.match,
+        re: compilePattern(it.match, `${where} "match"`),
+        titleRe: it.title === undefined ? null : compilePattern(it.title, `${where} "title"`),
+        slot: it.slot ?? null,
+    };
+}
+
+function parseLayout(name, l) {
+    if (!l || typeof l !== 'object')
+        throw new Error(`layout "${name}": must be an object`);
+    const workspace = l.workspace ?? 'new';
+    if (!(workspace === 'new' || workspace === 'current' ||
+          (Number.isInteger(workspace) && workspace >= 1)))
+        throw new Error(`layout "${name}": "workspace" must be "new", "current" or a number from 1`);
+    const items = [];
+    for (const [i, it] of (Array.isArray(l.items) ? l.items : []).entries()) {
+        try {
+            items.push(parseItem(it, `layout "${name}" item ${i + 1}`));
+        } catch (e) {
+            console.error(`${TAG} ${e.message}; skipping the item`);
+        }
+    }
+    if (items.length === 0)
+        throw new Error(`layout "${name}": no usable items`);
+    return {name, workspace, activate: l.activate ?? true, items};
+}
+
+function describeItem(item) {
+    return item.app ?? item.argv.join(' ');
+}
+
+export default class Locus extends Extension {
     enable() {
-        this._config = this._loadConfig();
+        try {
+            this._config = this._loadConfig();
+        } catch (e) {
+            console.error(`${TAG} ${e.message}`);
+            this._config = {
+                guardMs: DEFAULT_GUARD_MS, claimMs: DEFAULT_CLAIM_MS,
+                log: false, rules: [], layouts: new Map(),
+            };
+        }
         this._slots = this._config.rules.map(r => new Array(r.slots.length).fill(null));
-        this._tracked = new Map(); // MetaWindow -> state
+        this._tracked = new Map();     // MetaWindow -> window state
+        this._instances = new Map();   // instance id -> running layout
+        this._expectations = [];       // {inst, item}, oldest first
+        this._launchQueue = [];        // instances waiting for a new workspace
+        this._launchBusy = null;       // instance holding the new workspace
+        this._seq = 0;
+
         this._displayIds = [
             global.display.connect('window-created', (_d, win) => this._onWindowCreated(win)),
             // The user grabbed the window to move/resize it: stop holding it.
@@ -78,12 +194,30 @@ export default class PlaceWindows extends Extension {
                     this._endGuard(st);
             }),
         ];
+
+        this._dbus = Gio.DBusExportedObject.wrapJSObject(DBUS_IFACE, {
+            Launch: name => this._launch(name),
+            Close: id => this._close(id),
+            Release: id => this._release(id),
+            List: () => this._list(),
+            Layouts: () => [...this._config.layouts.keys()],
+            Reload: () => this._reload(),
+        });
+        this._dbus.export(Gio.DBus.session, DBUS_PATH);
     }
 
     disable() {
+        this._dbus?.unexport();
+        this._dbus = null;
         for (const id of this._displayIds ?? [])
             global.display.disconnect(id);
         this._displayIds = null;
+        for (const inst of this._instances?.values() ?? [])
+            this._removeSource(inst, 'expiryId');
+        this._instances = null;
+        this._expectations = null;
+        this._launchQueue = null;
+        this._launchBusy = null;
         for (const st of this._tracked?.values() ?? [])
             this._forget(st);
         this._tracked = null;
@@ -93,35 +227,317 @@ export default class PlaceWindows extends Extension {
 
     // ---- configuration -------------------------------------------------
 
+    // Throws if the file can't be read or parsed; a bad rule, layout or item
+    // is logged and skipped.
     _loadConfig() {
         const path = GLib.build_filenamev(
-            [GLib.get_user_config_dir(), 'place-windows', 'rules.json']);
+            [GLib.get_user_config_dir(), 'locus', 'config.json']);
         let parsed;
         try {
             const [, bytes] = GLib.file_get_contents(path);
             parsed = JSON.parse(new TextDecoder().decode(bytes));
         } catch (e) {
-            console.error(`${TAG} cannot read ${path}: ${e.message}`);
-            return {guardMs: DEFAULT_GUARD_MS, log: false, rules: []};
+            throw new Error(`cannot read ${path}: ${e.message}`);
         }
         const rules = [];
-        for (const r of parsed.rules ?? []) {
+        for (const [i, r] of (parsed.rules ?? []).entries()) {
             try {
-                rules.push({match: r.match, re: new RegExp(r.match, 'i'), slots: r.slots ?? []});
+                rules.push({
+                    match: r.match,
+                    re: compilePattern(r.match, `rule ${i + 1}`),
+                    slots: Array.isArray(r.slots) ? r.slots : [],
+                });
             } catch (e) {
-                console.error(`${TAG} bad match pattern "${r.match}": ${e.message}`);
+                console.error(`${TAG} ${e.message}; skipping the rule`);
+            }
+        }
+        const layouts = new Map();
+        for (const [name, l] of Object.entries(parsed.layouts ?? {})) {
+            try {
+                layouts.set(name, parseLayout(name, l));
+            } catch (e) {
+                console.error(`${TAG} ${e.message}; skipping the layout`);
             }
         }
         return {
             guardMs: Number(parsed.guardMs) || DEFAULT_GUARD_MS,
+            claimMs: Number(parsed.claimMs) || DEFAULT_CLAIM_MS,
             log: !!parsed.log,
             rules,
+            layouts,
         };
+    }
+
+    // Layouts take effect at the next Launch. Passive slot bookkeeping starts
+    // afresh, as it does on disable/enable; running instances carry on.
+    _reload() {
+        const config = this._loadConfig();   // on failure, keep the old config
+        for (const st of this._tracked.values()) {
+            if (st.state === 'rule')
+                st.ruleIdx = st.slotIdx = -1;
+        }
+        this._config = config;
+        this._slots = config.rules.map(r => new Array(r.slots.length).fill(null));
+        this._log(`reloaded: ${config.rules.length} rule(s), ${config.layouts.size} layout(s)`);
     }
 
     _log(msg) {
         if (this._config?.log)
             console.log(`${TAG} ${msg}`);
+    }
+
+    // ---- layout instances ----------------------------------------------
+
+    _launch(name) {
+        const layout = this._config.layouts.get(name);
+        if (!layout)
+            throw new Error(`no layout named "${name}"`);
+        const inst = {
+            id: `${name}-${++this._seq}`,
+            layout,
+            workspace: null,
+            windows: new Set(),
+            pending: 0,
+            expiryId: 0,
+            queued: false,
+        };
+        this._instances.set(inst.id, inst);
+        // Two launches onto "new" must not pick the same empty workspace,
+        // and with dynamic workspaces an empty one that is neither last nor
+        // active gets removed. So each waits until the previous one has a
+        // window on its workspace (or gives up).
+        if (layout.workspace === 'new' && this._launchBusy) {
+            inst.queued = true;
+            this._launchQueue.push(inst);
+            this._log(`${inst.id}: queued behind ${this._launchBusy.id}`);
+        } else {
+            this._start(inst);
+        }
+        return inst.id;
+    }
+
+    _start(inst) {
+        inst.queued = false;
+        const time = global.display.get_current_time_roundtrip();
+        const ws = this._pickWorkspace(inst.layout.workspace, time);
+        inst.workspace = ws;
+        if (inst.layout.workspace === 'new')
+            this._launchBusy = inst;
+        if (inst.layout.activate && ws !== global.workspace_manager.get_active_workspace())
+            ws.activate(time);
+
+        for (const item of inst.layout.items) {
+            const exp = {inst, item};
+            this._expectations.push(exp);
+            inst.pending++;
+            try {
+                this._launchItem(item, ws, time);
+            } catch (e) {
+                console.error(`${TAG} ${inst.id}: cannot launch ${describeItem(item)}: ${e.message}`);
+                this._expectations = this._expectations.filter(x => x !== exp);
+                inst.pending--;
+            }
+        }
+        if (inst.pending === 0) {
+            this._endInstance(inst, 'nothing could be launched');
+            return;
+        }
+        inst.expiryId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this._config.claimMs, () => {
+            inst.expiryId = 0;
+            this._expire(inst);
+            return GLib.SOURCE_REMOVE;
+        });
+        this._log(`${inst.id}: launched ${inst.pending} item(s) on workspace ${ws.index() + 1}`);
+    }
+
+    _launchItem(item, ws, time) {
+        const ctx = global.create_app_launch_context(time, ws.index());
+        let info;
+        if (item.app) {
+            info = Gio.DesktopAppInfo.new(item.app);
+            if (!info)
+                throw new Error(`no application ${item.app}`);
+        } else {
+            // A desktop-entry command line: quoted, with % doubled.
+            const cmd = item.argv
+                .map(a => GLib.shell_quote(expandHome(a)).replace(/%/g, '%%'))
+                .join(' ');
+            info = Gio.AppInfo.create_from_commandline(
+                cmd, null, Gio.AppInfoCreateFlags.SUPPORTS_STARTUP_NOTIFICATION);
+        }
+        info.launch_uris(item.uris, ctx);
+    }
+
+    // "new": the last workspace if it is empty and nobody is waiting on it
+    // (with dynamic workspaces there is always an empty last one), else a new
+    // one at the end. A number past the last workspace also gets a new one.
+    _pickWorkspace(spec, time) {
+        const wm = global.workspace_manager;
+        if (spec === 'current')
+            return wm.get_active_workspace();
+        const n = wm.get_n_workspaces();
+        if (typeof spec === 'number') {
+            if (spec <= n)
+                return wm.get_workspace_by_index(spec - 1);
+            this._log(`workspace ${spec} does not exist; using a new one`);
+        }
+        const last = wm.get_workspace_by_index(n - 1);
+        if (this._isEmpty(last) && !this._isReserved(last))
+            return last;
+        return wm.append_new_workspace(false, time);
+    }
+
+    _isEmpty(ws) {
+        return ws.list_windows().every(w =>
+            w.is_on_all_workspaces() || w.get_window_type() !== Meta.WindowType.NORMAL);
+    }
+
+    _isReserved(ws) {
+        for (const inst of this._instances.values()) {
+            if (inst.workspace === ws && inst.windows.size === 0 && inst.pending > 0)
+                return true;
+        }
+        return false;
+    }
+
+    // Workspaces can be removed (dynamic workspaces, or the user) while an
+    // instance holds one, so check by identity rather than calling index().
+    _workspaceAlive(ws) {
+        const wm = global.workspace_manager;
+        for (let i = 0; i < wm.get_n_workspaces(); i++) {
+            if (wm.get_workspace_by_index(i) === ws)
+                return true;
+        }
+        return false;
+    }
+
+    _claim(st, exp) {
+        const {inst, item} = exp;
+        this._expectations = this._expectations.filter(x => x !== exp);
+        inst.pending--;
+        this._stopTitleWait(st);
+        st.state = 'claimed';
+        st.inst = inst;
+        st.slot = item.slot;
+        inst.windows.add(st.win);
+        this._log(`${st.win.get_wm_class()}: claimed by ${inst.id} (${describeItem(item)})`);
+        this._toWorkspace(st);
+        if (inst.pending === 0)
+            this._removeSource(inst, 'expiryId');
+        if (inst.windows.size === 1)
+            this._freeLaunchSlot(inst);
+        if (st.slot)
+            this._waitForFirstFrame(st);
+    }
+
+    _toWorkspace(st) {
+        const {win, inst} = st;
+        if (!inst?.workspace || win.is_on_all_workspaces())
+            return;
+        if (!this._workspaceAlive(inst.workspace)) {
+            this._log(`${win.get_wm_class()}: workspace of ${inst.id} is gone; leaving it where it is`);
+            return;
+        }
+        if (win.get_workspace() !== inst.workspace)
+            win.change_workspace(inst.workspace);
+    }
+
+    _expire(inst) {
+        for (const exp of this._expectations) {
+            if (exp.inst === inst)
+                console.warn(`${TAG} ${inst.id}: no window matching "${exp.item.match}" appeared for ${describeItem(exp.item)}`);
+        }
+        this._cancelExpectations(inst);
+        this._freeLaunchSlot(inst);
+        if (inst.windows.size === 0)
+            this._endInstance(inst, 'no windows appeared');
+    }
+
+    _cancelExpectations(inst) {
+        this._removeSource(inst, 'expiryId');
+        if (inst.pending === 0)
+            return;
+        this._expectations = this._expectations.filter(x => x.inst !== inst);
+        inst.pending = 0;
+        // Windows held back for a title only this instance wanted can now
+        // fall through to the passive rules.
+        for (const st of [...this._tracked.values()]) {
+            if (st.state === 'waiting')
+                this._consider(st);
+        }
+    }
+
+    _freeLaunchSlot(inst) {
+        if (this._launchBusy !== inst)
+            return;
+        this._launchBusy = null;
+        while (!this._launchBusy && this._launchQueue.length > 0)
+            this._start(this._launchQueue.shift());
+    }
+
+    _endInstance(inst, why) {
+        if (this._instances.get(inst.id) !== inst)
+            return;
+        this._instances.delete(inst.id);
+        this._launchQueue = this._launchQueue.filter(x => x !== inst);
+        this._cancelExpectations(inst);
+        this._freeLaunchSlot(inst);
+        this._log(`${inst.id}: ended (${why})`);
+    }
+
+    // An instance id, or a layout name with exactly one running instance.
+    _resolveInstance(arg) {
+        const inst = this._instances.get(arg);
+        if (inst)
+            return inst;
+        const byName = [...this._instances.values()].filter(i => i.layout.name === arg);
+        if (byName.length === 1)
+            return byName[0];
+        if (byName.length > 1)
+            throw new Error(`"${arg}" has ${byName.length} instances: ${byName.map(i => i.id).join(', ')}`);
+        throw new Error(`no instance "${arg}"`);
+    }
+
+    // Ask every window the instance claimed to close: editors may prompt
+    // about unsaved work, terminals end whatever runs in them. Only claimed
+    // windows: a window the app reused, or one opened by hand, is not closed.
+    // The instance ends when its last window has gone.
+    _close(arg) {
+        const inst = this._resolveInstance(arg);
+        const wins = [...inst.windows];
+        this._cancelExpectations(inst);
+        if (inst.queued || wins.length === 0) {
+            this._endInstance(inst, 'closed');
+            return;
+        }
+        const time = global.display.get_current_time_roundtrip();
+        for (const win of wins)
+            win.delete(time);
+        this._log(`${inst.id}: asked ${wins.length} window(s) to close`);
+    }
+
+    // Stop managing the instance's windows and leave them open.
+    _release(arg) {
+        const inst = this._resolveInstance(arg);
+        for (const win of inst.windows) {
+            const st = this._tracked.get(win);
+            if (st)
+                this._drop(st);
+        }
+        inst.windows.clear();
+        this._endInstance(inst, 'released');
+    }
+
+    // (instance, layout, workspace number from 1 or 0 if none, windows,
+    // windows still expected)
+    _list() {
+        return [...this._instances.values()].map(i => [
+            i.id,
+            i.layout.name,
+            i.workspace && this._workspaceAlive(i.workspace) ? i.workspace.index() + 1 : 0,
+            i.windows.size,
+            i.queued ? i.layout.items.length : i.pending,
+        ]);
     }
 
     // ---- window lifecycle ----------------------------------------------
@@ -134,35 +550,67 @@ export default class PlaceWindows extends Extension {
             win,
             winIds: [],     // live until the window goes away
             guardIds: [],   // live only while guarding
+            titleId: 0,     // live only while waiting for a title
             actor: null,
             actorId: 0,
             pollId: 0,
             pollCount: 0,
             timeoutId: 0,
             idleId: 0,
+            state: 'new',   // new | waiting (for a title) | rule | claimed
             ruleIdx: -1,
             slotIdx: -1,
             slot: null,
+            inst: null,
             count: 0,
             guarding: false,
             started: false,
         };
         this._tracked.set(win, st);
         st.winIds.push(win.connect('unmanaged', () => this._onUnmanaged(st)));
-
-        if (win.get_wm_class()) {
-            this._consider(st);
-        } else {
-            // On Wayland the app_id can arrive after the window is created.
-            st.winIds.push(win.connect('notify::wm-class', () => {
-                if (st.ruleIdx < 0 && win.get_wm_class())
-                    this._consider(st);
-            }));
-        }
+        // On Wayland the app_id can arrive after the window is created.
+        st.winIds.push(win.connect('notify::wm-class', () => {
+            if (st.state === 'new' || st.state === 'waiting')
+                this._consider(st);
+        }));
+        this._consider(st);
     }
 
     _consider(st) {
         const cls = st.win.get_wm_class() ?? '';
+        if (!cls)
+            return;   // notify::wm-class brings it back here
+
+        // Layout expectations first, oldest first.
+        const title = st.win.get_title() ?? '';
+        let titleWait = false;
+        for (const exp of this._expectations) {
+            if (!exp.item.re.test(cls))
+                continue;
+            if (exp.item.titleRe && !exp.item.titleRe.test(title)) {
+                titleWait = true;
+                continue;
+            }
+            this._claim(st, exp);
+            return;
+        }
+        // The title often arrives after the app name, or changes after the
+        // first frame. Hold the window until the expectation is met or
+        // cancelled (claimMs at most).
+        if (titleWait) {
+            if (st.state !== 'waiting') {
+                st.state = 'waiting';
+                st.titleId = st.win.connect('notify::title', () => {
+                    if (st.state === 'waiting')
+                        this._consider(st);
+                });
+                this._log(`${cls} "${title}": waiting for a title a layout expects`);
+            }
+            return;
+        }
+        this._stopTitleWait(st);
+
+        // Then the passive rules.
         const {rules} = this._config;
         for (let i = 0; i < rules.length; i++) {
             if (!rules[i].re.test(cls))
@@ -174,6 +622,7 @@ export default class PlaceWindows extends Extension {
                 return;
             }
             this._slots[i][free] = st.win;
+            st.state = 'rule';
             st.ruleIdx = i;
             st.slotIdx = free;
             st.slot = rules[i].slots[free];
@@ -183,6 +632,13 @@ export default class PlaceWindows extends Extension {
         }
         this._log(`${cls}: no rule`);
         this._drop(st);
+    }
+
+    _stopTitleWait(st) {
+        if (st.titleId) {
+            st.win.disconnect(st.titleId);
+            st.titleId = 0;
+        }
     }
 
     _waitForFirstFrame(st) {
@@ -218,6 +674,12 @@ export default class PlaceWindows extends Extension {
         this._disconnectActor(st);
         this._removeSource(st, 'timeoutId');
         this._removeSource(st, 'pollId');
+
+        // Some apps pick their own workspace once mapped; put it back.
+        if (st.state === 'claimed')
+            this._toWorkspace(st);
+        if (st.slot.sticky && !st.win.is_on_all_workspaces())
+            st.win.stick();
 
         st.guarding = true;
         const check = () => this._queueCheck(st);
@@ -352,9 +814,16 @@ export default class PlaceWindows extends Extension {
     // ---- cleanup -------------------------------------------------------
 
     _onUnmanaged(st) {
-        if (st.ruleIdx >= 0 && this._slots?.[st.ruleIdx]?.[st.slotIdx] === st.win)
+        if (st.state === 'rule' && st.ruleIdx >= 0 &&
+            this._slots?.[st.ruleIdx]?.[st.slotIdx] === st.win)
             this._slots[st.ruleIdx][st.slotIdx] = null;
+        const inst = st.state === 'claimed' ? st.inst : null;
         this._drop(st);
+        if (inst) {
+            inst.windows.delete(st.win);
+            if (inst.windows.size === 0 && inst.pending === 0)
+                this._endInstance(inst, 'all its windows closed');
+        }
     }
 
     _drop(st) {
@@ -368,6 +837,7 @@ export default class PlaceWindows extends Extension {
         st.winIds = [];
         st.guardIds = [];
         st.guarding = false;
+        this._stopTitleWait(st);
         this._disconnectActor(st);
         for (const key of ['pollId', 'timeoutId', 'idleId'])
             this._removeSource(st, key);
@@ -385,10 +855,10 @@ export default class PlaceWindows extends Extension {
         st.actorId = 0;
     }
 
-    _removeSource(st, key) {
-        if (st[key]) {
-            GLib.source_remove(st[key]);
-            st[key] = 0;
+    _removeSource(obj, key) {
+        if (obj[key]) {
+            GLib.source_remove(obj[key]);
+            obj[key] = 0;
         }
     }
 }
