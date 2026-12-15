@@ -1,0 +1,6 @@
+{
+  "uuid": "place-windows@local",
+  "name": "Place Windows",
+  "description": "Opens chosen apps at fixed positions and sizes, read from ~/.config/place-windows/rules.json.",
+  "shell-version": ["46", "47", "48", "49", "50", "51"]
+}
