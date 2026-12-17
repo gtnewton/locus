@@ -1,8 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
 // Locus — named window layouts for GNOME Shell on Wayland, plus passive
 // placement rules for windows opened by hand.
 //
 // Configuration: ~/.config/locus/config.json, read on enable() and by the
-// D-Bus Reload method. README.md documents the format and the commands.
+// D-Bus Reload method. If that file doesn't exist, the built-in
+// default-config.json in the extension's own directory is used instead; a
+// user file that exists but can't be read or parsed is an error, never a
+// silent fallback. The menu's "Edit config…" copies the default into place
+// the first time. README.md documents the format and the commands.
 //
 // Passive rules ("rules"): a new window whose app name (WM_CLASS / app_id)
 // matches a rule takes that rule's next free slot.
@@ -51,6 +57,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 const TAG = '[locus]';
+const DEFAULT_CONFIG = 'default-config.json';   // shipped in the extension dir
 const DEFAULT_GUARD_MS = 4000;    // how long to hold a new window in place
 const DEFAULT_CLAIM_MS = 15000;   // how long a launched item waits for its window
 const FIRST_FRAME_WAIT_MS = 1000; // fallback if first-frame never arrives
@@ -200,6 +207,7 @@ export default class Locus extends Extension {
             this._config = {
                 guardMs: DEFAULT_GUARD_MS, claimMs: DEFAULT_CLAIM_MS,
                 log: false, rules: [], layouts: new Map(), autostart: [],
+                source: 'none',
             };
         }
         this._slots = this._config.rules.map(r => new Array(r.slots.length).fill(null));
@@ -296,11 +304,20 @@ export default class Locus extends Extension {
 
     // ---- configuration -------------------------------------------------
 
+    _userConfigPath() {
+        return GLib.build_filenamev([GLib.get_user_config_dir(), 'locus', 'config.json']);
+    }
+
+    // The user's config, or the built-in default when the user has none.
     // Throws if the file can't be read or parsed; a bad rule, layout or item
     // is logged and skipped.
     _loadConfig() {
-        const path = GLib.build_filenamev(
-            [GLib.get_user_config_dir(), 'locus', 'config.json']);
+        let path = this._userConfigPath();
+        let source = 'user';
+        if (!GLib.file_test(path, GLib.FileTest.EXISTS)) {
+            path = GLib.build_filenamev([this.path, DEFAULT_CONFIG]);
+            source = 'default';
+        }
         let parsed;
         try {
             const [, bytes] = GLib.file_get_contents(path);
@@ -346,7 +363,22 @@ export default class Locus extends Extension {
             rules,
             layouts,
             autostart,
+            source,
         };
+    }
+
+    // Open the user's config in the default app for JSON files, creating it
+    // from the built-in default first if it doesn't exist. Never overwrites.
+    _editConfig() {
+        const path = this._userConfigPath();
+        if (!GLib.file_test(path, GLib.FileTest.EXISTS)) {
+            const [, bytes] = GLib.file_get_contents(
+                GLib.build_filenamev([this.path, DEFAULT_CONFIG]));
+            GLib.mkdir_with_parents(GLib.path_get_dirname(path), 0o755);
+            GLib.file_set_contents(path, bytes);
+            this._reload();   // same layouts, now read from the user's file
+        }
+        Gio.AppInfo.launch_default_for_uri(GLib.filename_to_uri(path, null), null);
     }
 
     _autostart() {
@@ -370,7 +402,8 @@ export default class Locus extends Extension {
         }
         this._config = config;
         this._slots = config.rules.map(r => new Array(r.slots.length).fill(null));
-        this._log(`reloaded: ${config.rules.length} rule(s), ${config.layouts.size} layout(s)`);
+        this._log(`reloaded ${config.source} config: ` +
+            `${config.rules.length} rule(s), ${config.layouts.size} layout(s)`);
     }
 
     _log(msg) {
@@ -652,7 +685,8 @@ export default class Locus extends Extension {
         const menu = this._indicator.menu;
         menu.removeAll();
 
-        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem('Launch'));
+        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem(
+            this._config.source === 'default' ? 'Launch (built-in examples)' : 'Launch'));
         const names = [...this._config.layouts.keys()];
         if (names.length === 0)
             menu.addAction('No layouts in config.json', () => {}).setSensitive(false);
@@ -691,6 +725,8 @@ export default class Locus extends Extension {
         }
 
         menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        menu.addAction('Edit config…', () =>
+            this._menuAction('Locus: cannot open config.json', () => this._editConfig()));
         menu.addAction('Reload config', () =>
             this._menuAction('Locus: cannot reload config.json', () => this._reload()));
     }

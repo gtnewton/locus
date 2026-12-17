@@ -4,20 +4,21 @@
 
 // Three monitors, in Mutter's (out-of-order) numbering: 0 centre (primary,
 // top bar), 1 right, 2 left (offset down in the global layout).
-const MONITORS = [
+const THREE_MONITORS = [
     {x: 2560, y: 0, width: 3840, height: 2160, top: 32},
     {x: 6400, y: 0, width: 2560, height: 1440, top: 0},
     {x: 0, y: 360, width: 2560, height: 1440, top: 0},
 ];
 
-export function makeEnv({legacy = true, files = {}, apps = []} = {}) {
+export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_MONITORS} = {}) {
+    const MONITORS = monitors;
     let now = 0;
     let nextId = 1;
     const sources = new Map();
     const windows = [];
     const launches = [];
     const logs = [];
-    const env = {files, launches, logs, windows, failCmd: null, dbus: null};
+    const env = {files, launches, logs, windows, failCmd: null, dbus: null, opened: [], dirs: [], readOnly: false};
 
     const GLib = {
         PRIORITY_DEFAULT: 0,
@@ -38,11 +39,26 @@ export function makeEnv({legacy = true, files = {}, apps = []} = {}) {
         build_filenamev: parts => parts.join('/'),
         get_user_config_dir: () => '/home/u/.config',
         get_home_dir: () => '/home/u',
+        FileTest: {EXISTS: 16},
+        file_test: (path, test) => test === 16 && path in env.files,
         file_get_contents(path) {
             if (!(path in env.files))
                 throw new Error('No such file or directory');
             return [true, new TextEncoder().encode(env.files[path])];
         },
+        file_set_contents(path, contents) {
+            if (env.readOnly)
+                throw new Error('Permission denied');
+            env.files[path] = typeof contents === 'string'
+                ? contents : new TextDecoder().decode(contents);
+            return true;
+        },
+        mkdir_with_parents(path, _mode) {
+            env.dirs.push(path);
+            return 0;
+        },
+        path_get_dirname: path => path.replace(/\/[^/]*$/, '') || '/',
+        filename_to_uri: (path, _host) => `file://${path}`,
         shell_quote: s => `'${s.replace(/'/g, "'\\''")}'`,
     };
 
@@ -323,6 +339,10 @@ export function makeEnv({legacy = true, files = {}, apps = []} = {}) {
                 : null,
         },
         AppInfo: {
+            launch_default_for_uri(uri, _ctx) {
+                env.opened.push(uri);
+                return true;
+            },
             create_from_commandline: (cmd, _name, flags) => ({
                 launch_uris(uris, ctx) {
                     if (env.failCmd && cmd.includes(env.failCmd))
@@ -371,6 +391,10 @@ export function makeEnv({legacy = true, files = {}, apps = []} = {}) {
 
         get uuid() {
             return this.metadata.uuid;
+        }
+
+        get path() {
+            return this.metadata.path;
         }
     }
 
@@ -564,7 +588,7 @@ export function makeEnv({legacy = true, files = {}, apps = []} = {}) {
     };
     // The menu as text, one line per item; submenu items indented.
     env.menuText = () => {
-        const ind = Main.panel.statusArea['locus@local'];
+        const ind = Main.panel.statusArea['locus@gtnewton.github.io'];
         const lines = [];
         for (const i of ind.menu.items) {
             lines.push(i.kind === 'separator' ? `-- ${i.label}`.trimEnd() : i.label);
@@ -575,7 +599,7 @@ export function makeEnv({legacy = true, files = {}, apps = []} = {}) {
     };
     // Open the menu and activate the item with this label path.
     env.menuActivate = (...path) => {
-        const ind = Main.panel.statusArea['locus@local'];
+        const ind = Main.panel.statusArea['locus@gtnewton.github.io'];
         ind.menu.close();
         ind.menu.open();
         let items = ind.menu.items;

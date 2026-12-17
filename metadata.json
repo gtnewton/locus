@@ -1,7 +1,7 @@
 {
-  "uuid": "locus@local",
+  "uuid": "locus@gtnewton.github.io",
   "name": "Locus",
-  "description": "Named window layouts launched onto their own workspaces, plus fixed placement for chosen apps. Reads ~/.config/locus/config.json.",
+  "description": "Named window layouts launched onto their own workspaces, plus fixed placement for chosen apps. Reads ~/.config/locus/config.json, or a built-in example config until you make your own (Edit config… in its menu).",
   "shell-version": [
     "46",
     "47",
@@ -13,5 +13,6 @@
   "session-modes": [
     "user",
     "unlock-dialog"
-  ]
+  ],
+  "url": "https://github.com/gtnewton/locus"
 }

@@ -6,6 +6,11 @@ import {makeEnv} from './mocks.mjs';
 
 const SRC = readFileSync(new URL('../extension.js', import.meta.url), 'utf8');
 const CONFIG_PATH = '/home/u/.config/locus/config.json';
+const EXT_PATH = '/home/u/.local/share/gnome-shell/extensions/locus@gtnewton.github.io';
+const DEFAULT_PATH = `${EXT_PATH}/default-config.json`;
+const DEFAULT_TEXT = readFileSync(new URL('../default-config.json', import.meta.url), 'utf8');
+// One 1920x1080 monitor with a 32px top bar.
+const ONE_MONITOR = [{x: 0, y: 0, width: 1920, height: 1080, top: 32}];
 
 const CONFIG = {
     log: true,
@@ -52,7 +57,7 @@ let passes = 0;
 async function setup(opts = {}) {
     const env = makeEnv({
         apps: ['firefox.desktop'],
-        files: {[CONFIG_PATH]: JSON.stringify(opts.config ?? CONFIG)},
+        files: {[CONFIG_PATH]: JSON.stringify(opts.config ?? CONFIG), [DEFAULT_PATH]: DEFAULT_TEXT},
         ...opts,
     });
     opts.beforeEnable?.(env);
@@ -67,7 +72,7 @@ async function setup(opts = {}) {
     if (/^import /m.test(code))
         throw new Error('an import was not rewritten');
     const mod = await import(`data:text/javascript,${encodeURIComponent(code)}`);
-    const ext = new mod.default({uuid: 'locus@local'});
+    const ext = new mod.default({uuid: 'locus@gtnewton.github.io', path: EXT_PATH});
     ext.enable();
     env.ext = ext;
     env.dbusCall = (method, ...args) => env.dbus.impl[method](...args);
@@ -417,19 +422,19 @@ const scenarios = {
 
     async menuStructure() {
         const env = await setup();
-        eq('indicator in the panel', Object.keys(env.Main.panel.statusArea), ['locus@local']);
+        eq('indicator in the panel', Object.keys(env.Main.panel.statusArea), ['locus@gtnewton.github.io']);
         env.menuActivate('proj');
         eq('menu launched proj', env.dbusCall('List').map(r => r[0]), ['proj-1']);
-        env.Main.panel.statusArea['locus@local'].menu.open();
+        env.Main.panel.statusArea['locus@gtnewton.github.io'].menu.open();
         eq('menu while windows are expected', env.menuText(), [
             '-- Launch', 'proj', 'xml', 'partial', 'nowin', 'fixed',
             '-- Running', 'proj-1 · workspace 2 · 0 windows · 3 expected',
             '  Go to workspace', '  Release (leave windows open)', '  Cancel launch',
-            '--', 'Reload config',
+            '--', 'Edit config…', 'Reload config',
         ]);
         openSettled(env, {cls: 'org.gnome.Ptyxis'});
-        env.Main.panel.statusArea['locus@local'].menu.close();
-        env.Main.panel.statusArea['locus@local'].menu.open();
+        env.Main.panel.statusArea['locus@gtnewton.github.io'].menu.close();
+        env.Main.panel.statusArea['locus@gtnewton.github.io'].menu.open();
         eq('menu rebuilt on open', env.menuText()[7], 'proj-1 · workspace 2 · 1 window · 2 expected');
         eq('close item once it has a window', env.menuText()[10], '  Close windows…');
 
@@ -445,10 +450,83 @@ const scenarios = {
 
     async menuNoLayouts() {
         const env = await setup({files: {}});
-        env.Main.panel.statusArea['locus@local'].menu.open();
-        eq('placeholder when there are no layouts', env.menuText(), ['-- Launch', 'No layouts in config.json', '--', 'Reload config']);
-        check('placeholder insensitive', !env.Main.panel.statusArea['locus@local'].menu.items[1].sensitive);
+        env.Main.panel.statusArea['locus@gtnewton.github.io'].menu.open();
+        eq('placeholder when there are no layouts', env.menuText(), ['-- Launch', 'No layouts in config.json', '--', 'Edit config…', 'Reload config']);
+        check('placeholder insensitive', !env.Main.panel.statusArea['locus@gtnewton.github.io'].menu.items[1].sensitive);
         noLeaks('menuNoLayouts', env);
+    },
+
+    async defaultConfigFallback() {
+        // No user config: the built-in default, on a single 1080p monitor.
+        const env = await setup({files: {[DEFAULT_PATH]: DEFAULT_TEXT}, monitors: ONE_MONITOR});
+        eq('no config errors', env.logs.filter(([l]) => l === 'error'), []);
+        eq('default layouts', env.dbusCall('Layouts'), ['Files + Text Editor', 'Files, maximised']);
+        env.Main.panel.statusArea['locus@gtnewton.github.io'].menu.open();
+        eq('menu says the config is the built-in one', env.menuText()[0], '-- Launch (built-in examples)');
+        env.menuActivate('Files + Text Editor');
+        eq('two items launched', env.launches.map(l => l.cmd),
+            ["'nautilus' '--new-window' '/home/u'", "'gnome-text-editor' '--new-window'"]);
+        const files = openSettled(env, {cls: 'org.gnome.Nautilus'});
+        const editor = openSettled(env, {cls: 'org.gnome.TextEditor'});
+        eq('Files on the left half', files.rect, {x: 0, y: 32, width: 960, height: 1048});
+        eq('Text Editor on the right half', editor.rect, {x: 960, y: 32, width: 960, height: 1048});
+        env.dbusCall('Launch', 'Files, maximised');
+        const big = openSettled(env, {cls: 'org.gnome.Nautilus'});
+        check('maximised Files', big.max === 3 && big.get_monitor() === 0);
+        noLeaks('defaultConfigFallback', env);
+    },
+
+    async defaultConfigOnThreeMonitors() {
+        const env = await setup({files: {[DEFAULT_PATH]: DEFAULT_TEXT}});
+        env.dbusCall('Launch', 'Files + Text Editor');
+        const files = openSettled(env, {cls: 'org.gnome.Nautilus'});
+        const editor = openSettled(env, {cls: 'org.gnome.TextEditor'});
+        eq('Files on the centre monitor, left half', files.rect, {x: 2560, y: 32, width: 1920, height: 2128});
+        eq('Text Editor on the centre monitor, right half', editor.rect, {x: 4480, y: 32, width: 1920, height: 2128});
+        noLeaks('defaultConfigOnThreeMonitors', env);
+    },
+
+    async brokenUserConfigDoesNotFallBack() {
+        const env = await setup({files: {[CONFIG_PATH]: '{not json', [DEFAULT_PATH]: DEFAULT_TEXT}});
+        check('error names the user file',
+            env.logs.some(([l, m]) => l === 'error' && m.includes(`cannot read ${CONFIG_PATH}`)));
+        eq('no layouts, not the default ones', env.dbusCall('Layouts'), []);
+        noLeaks('brokenUserConfigDoesNotFallBack', env);
+    },
+
+    async reloadFallsBackWhenUserConfigRemoved() {
+        const env = await setup();
+        delete env.files[CONFIG_PATH];
+        env.dbusCall('Reload');
+        eq('default layouts after the user file is gone', env.dbusCall('Layouts'),
+            ['Files + Text Editor', 'Files, maximised']);
+        noLeaks('reloadFallsBackWhenUserConfigRemoved', env);
+    },
+
+    async editConfigCreatesFromDefault() {
+        const env = await setup({files: {[DEFAULT_PATH]: DEFAULT_TEXT}});
+        env.menuActivate('Edit config…');
+        eq('default copied verbatim', env.files[CONFIG_PATH], DEFAULT_TEXT);
+        eq('config dir created', env.dirs, ['/home/u/.config/locus']);
+        eq('opened in the default app', env.opened, [`file://${CONFIG_PATH}`]);
+        env.Main.panel.statusArea['locus@gtnewton.github.io'].menu.open();
+        eq('menu now reads the user file', env.menuText()[0], '-- Launch');
+        env.files[CONFIG_PATH] = JSON.stringify({layouts: {mine: {items: [{argv: ['a'], match: 'a'}]}}});
+        env.menuActivate('Edit config…');
+        eq('existing file not overwritten', JSON.parse(env.files[CONFIG_PATH]).layouts.mine.items.length, 1);
+        eq('opened again', env.opened.length, 2);
+        eq('no notifications', env.notifications, []);
+        noLeaks('editConfigCreatesFromDefault', env);
+    },
+
+    async editConfigFailure() {
+        const env = await setup({files: {[DEFAULT_PATH]: DEFAULT_TEXT}});
+        env.readOnly = true;
+        env.menuActivate('Edit config…');
+        eq('error becomes a notification', env.notifications.map(n => n[0]), ['Locus: cannot open config.json']);
+        eq('nothing opened', env.opened, []);
+        eq('still on the default', env.dbusCall('Layouts'), ['Files + Text Editor', 'Files, maximised']);
+        noLeaks('editConfigFailure', env);
     },
 
     async menuCancelAndRelease() {
@@ -505,7 +583,7 @@ const scenarios = {
         env.dbusCall('Launch', 'proj');
         const t = openSettled(env, {cls: 'org.gnome.Ptyxis'});
         env.menuActivate('proj-1 · workspace 2 · 1 window · 2 expected', 'Close windows…');
-        const ind = env.Main.panel.statusArea['locus@local'];
+        const ind = env.Main.panel.statusArea['locus@gtnewton.github.io'];
         ind.menu.open();
         env.setLocked(true);
         check('indicator hidden while locked', !ind.visible);

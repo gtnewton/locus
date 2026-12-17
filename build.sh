@@ -8,5 +8,9 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 out="${root}/dist"
 
 mkdir -p "${out}"
-gnome-extensions pack --force --out-dir="${out}" "${root}"
+# Files other than extension.js, metadata.json, prefs.js and stylesheet.css
+# must be named here or they are left out of the zip.
+gnome-extensions pack --force --out-dir="${out}" \
+    --extra-source=default-config.json \
+    "${root}"
 ls -l "${out}"/*.shell-extension.zip

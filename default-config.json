@@ -1,0 +1,33 @@
+{
+  "_comment": "Locus config. Edit it, then choose Reload config in the Locus menu. The format is documented in README.md. Sizes and positions in % adapt to any screen; \"left\", \"centre\" and \"right\" all mean the same monitor when there is only one.",
+  "log": false,
+  "autostart": [],
+  "rules": [],
+  "layouts": {
+    "Files + Text Editor": {
+      "workspace": "new",
+      "items": [
+        {
+          "argv": ["nautilus", "--new-window", "~"],
+          "match": "^org\\.gnome\\.Nautilus$",
+          "slot": { "monitor": "centre", "width": "50%" }
+        },
+        {
+          "argv": ["gnome-text-editor", "--new-window"],
+          "match": "^org\\.gnome\\.TextEditor$",
+          "slot": { "monitor": "centre", "x": "50%", "width": "50%" }
+        }
+      ]
+    },
+    "Files, maximised": {
+      "workspace": "current",
+      "items": [
+        {
+          "argv": ["nautilus", "--new-window", "~"],
+          "match": "^org\\.gnome\\.Nautilus$",
+          "slot": { "monitor": "centre", "maximize": true }
+        }
+      ]
+    }
+  }
+}

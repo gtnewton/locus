@@ -1,6 +1,6 @@
 # Locus
 
-A GNOME Shell extension (`locus@local`) for Wayland, GNOME 46–51. It does two things:
+A GNOME Shell extension (`locus@gtnewton.github.io`) for Wayland, GNOME 46–51. It does two things:
 
 - **Passive rules:** when a chosen app opens a window, it puts the window at a fixed position and size, or maximizes it on a given monitor.
 - **Layouts:** a named set of apps, launched together onto one workspace and placed. Each running copy is an *instance* that can be closed or released as a unit.
@@ -13,20 +13,36 @@ On Wayland, only the compositor can place a top-level window, so this has to run
 
 | In this repo | Installed at |
 |---|---|
-| `extension.js`, `metadata.json` | `~/.local/share/gnome-shell/extensions/locus@local/` (via `build.sh` and `gnome-extensions install`) |
-| `config.json` | `~/.config/locus/config.json`, the only copy the extension reads |
+| `extension.js`, `metadata.json`, `default-config.json` | `~/.local/share/gnome-shell/extensions/locus@gtnewton.github.io/` (via `build.sh` and `gnome-extensions install`) |
+| — | `~/.config/locus/config.json`, your config. Created by **Edit config…** in the menu; until then the built-in `default-config.json` is used |
+| `config.json` | not installed: a fuller example for a three-monitor desktop |
 | `test/` | not installed: Node tests against mocked shell APIs |
 
 ## Install or update
 
 ```
 ./build.sh
-gnome-extensions install --force dist/locus@local.shell-extension.zip
+gnome-extensions install --force dist/locus@gtnewton.github.io.shell-extension.zip
 ```
 
-After a **code change** (`extension.js`, `metadata.json`), log out and back in. The shell caches ES modules, so disabling and re-enabling does not load new code. A newly installed extension isn't visible until the next login either. Enable it with `gnome-extensions enable locus@local`.
+After a **code change** (`extension.js`, `metadata.json`, `default-config.json`), log out and back in. The shell caches ES modules, so disabling and re-enabling does not load new code. A newly installed extension isn't visible until the next login either. Enable it with `gnome-extensions enable locus@gtnewton.github.io`.
 
-After a **config change**, reload. Running instances carry on:
+## First run
+
+With no `~/.config/locus/config.json`, Locus uses its built-in `default-config.json`, and the menu's Launch heading reads **Launch (built-in examples)**. The examples use only GNOME's own Files and Text Editor, and sizes in %, so they work on any screen and any number of monitors:
+
+- **Files + Text Editor:** both on a new workspace, side by side.
+- **Files, maximised:** on the current workspace.
+
+The default has no passive rules, so nothing happens to windows you open yourself until you add some.
+
+To make your own, choose **Edit config…**. It copies the built-in default to `~/.config/locus/config.json` (only if that file doesn't exist yet) and opens it in your default app for JSON files. Edit it, save, then choose **Reload config**.
+
+A `config.json` that exists but can't be read or parsed is an error: Locus logs it, notifies on Reload, and does **not** fall back to the built-in default. Delete the file to get the default back.
+
+## Reloading
+
+After a **config change**, choose **Reload config** in the menu, or over D-Bus. Running instances carry on:
 
 ```
 gdbus call --session --dest org.gnome.Shell --object-path /io/github/gtnewton/Locus --method io.github.gtnewton.Locus.Reload
@@ -133,11 +149,12 @@ Layout-level keys:
 
 The grid icon in the top bar opens a menu:
 
-- **Launch:** one entry per layout.
+- **Launch:** one entry per layout. The heading reads **Launch (built-in examples)** while no config of your own exists.
 - **Running:** one entry per instance, for example `example-1 · workspace 2 · 3 windows`. "N expected" means windows not yet claimed. Each entry opens a submenu:
   - **Go to workspace**
   - **Release (leave windows open)**
   - **Close windows…** opens a confirmation that lists the windows, by title and app name. Only those windows are asked to close, even if the instance claims another while the confirmation is open. An instance with no windows yet shows **Cancel launch** instead, which acts at once.
+- **Edit config…:** opens `~/.config/locus/config.json`, first creating it from the built-in default if it doesn't exist. It never overwrites an existing file.
 - **Reload config**
 
 Errors from the menu appear as notifications. The menu is hidden while the screen is locked.
@@ -186,4 +203,8 @@ If an app moves its window just as the guard runs out (VS Code does this when it
 node test/run.mjs
 ```
 
-These run `extension.js` against the mocks in `test/mocks.mjs`, with a fake clock and a three-monitor layout in Mutter's out-of-order numbering. They check placement, claiming, title waits, the launch queue, Close, Release, Reload, both maximize APIs, the top-bar menu and the Close confirmation, autostart, and locking. They also check that `disable()` leaves no signal handlers, GLib sources, indicator or open dialog behind. They prove the logic, not that it runs in a real shell.
+These run `extension.js` against the mocks in `test/mocks.mjs`, with a fake clock and a three-monitor layout in Mutter's out-of-order numbering (plus a single 1080p monitor for the built-in default). They check the built-in default and Edit config…, placement, claiming, title waits, the launch queue, Close, Release, Reload, both maximize APIs, the top-bar menu and the Close confirmation, autostart, and locking. They also check that `disable()` leaves no signal handlers, GLib sources, indicator or open dialog behind. They prove the logic, not that it runs in a real shell.
+
+## Licence
+
+GPL-2.0-or-later. See [LICENSE](LICENSE).
