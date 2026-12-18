@@ -4,7 +4,7 @@
 
 If you run GNOME across more than one monitor, you know the routine. You log in, and your mail lands on the wrong screen, chat opens at whatever size it fancies, and the browser sits on top of the editor. You drag everything back where it belongs. Tomorrow you do it again.
 
-Locus does the dragging for you. Tell it once where each app goes, and from then on it puts each window there as it opens. It can also start a whole set of apps at once, say an editor, a browser and a couple of terminals for one project, on a workspace of their own and laid out the way you like. When you're done, it closes the set in one go.
+Locus does the dragging for you. Arrange your windows the way you like them once, choose **Save window positions as rules**, and from then on Locus puts each app's windows back there as they open. It can also start a whole set of apps at once, say an editor, a browser and a couple of terminals for one project, on a workspace of their own and laid out the way you like. When you're done, it closes the set in one go.
 
 Only one monitor? It's for you too, if you have firm views on exactly where every window goes, down to the pixel.
 
@@ -37,6 +37,8 @@ On Wayland, only the compositor can place a top-level window, so this has to run
 gnome-extensions install --force dist/locus@gtnewton.github.io.shell-extension.zip
 ```
 
+`build.sh` also makes `dist/locus-<commit>.zip`: a folder holding the extension zip, `INSTALL.md` as its `README.md` (copy-paste install steps for another machine), and this file as `REFERENCE.md`. A `-dirty` suffix means it was built from uncommitted changes.
+
 After a **code change** (`extension.js`, `metadata.json`, `default-config.json`), log out and back in. The shell caches ES modules, so disabling and re-enabling does not load new code. A newly installed extension isn't visible until the next login either. Enable it with `gnome-extensions enable locus@gtnewton.github.io`.
 
 ## First run
@@ -59,6 +61,30 @@ After a **config change**, choose **Reload config** in the menu, or over D-Bus. 
 ```
 gdbus call --session --dest org.gnome.Shell --object-path /io/github/gtnewton/Locus --method io.github.gtnewton.Locus.Reload
 ```
+
+## Saving window positions
+
+**Save window positions as rules** in the menu writes the rules for you from where your windows are now:
+
+- Every ordinary window counts, on every workspace, oldest first. Windows a running layout launched are skipped, because they belong to the layout. So are full-screen windows and dialogs.
+- An app that already has a rule (the first rule that matches it) gets its slots replaced by where its windows are now, one slot per open window. If you have two Firefox slots but only one Firefox window open, the rule ends up with one slot. A slot that already describes where its window is stays exactly as you wrote it, so `"height": "100%"` stays `"100%"`.
+- An app with no rule gets a new one, at the end, matching only that app's name.
+- Rules for apps with no open window, layouts and every other setting are kept.
+- A window that's on every workspace gets `"sticky": true`. A maximised window gets `"maximize": true` on its monitor. Monitors are named `left`, `centre` and `right` when that's unambiguous, otherwise numbered from 0 at the leftmost.
+- Positions are saved in pixels within the monitor's work area. A window that spills off its monitor is saved as if it were trimmed to fit, and is trimmed at the next Reload.
+
+Before writing, Locus copies your current file to `config.json.<date and time>.bak` next to it. If nothing would change, nothing is written. With no config of your own yet, it starts from the built-in examples. It then reloads, which leaves every window where it is, and shows a notification with what changed.
+
+The file is rewritten in Locus's own layout: an object with only plain values on one line, everything else spread out. Your keys, `_comment` entries and their order are kept, but your own spacing isn't. The `.bak` has the original.
+
+To see the result without writing anything, run the dry run, which prints the new file:
+
+```
+busctl --user --json=short call org.gnome.Shell /io/github/gtnewton/Locus io.github.gtnewton.Locus Capture b true \
+  | python3 -c 'import json, sys; print(json.load(sys.stdin)["data"][0], end="")'
+```
+
+Add `> preview.json` to save it, and `diff ~/.config/locus/config.json preview.json` to compare.
 
 ## config.json
 
@@ -178,6 +204,7 @@ The grid icon in the top bar opens a menu:
   - **Go to workspace**
   - **Release (leave windows open)**
   - **Close windows…** opens a confirmation that lists the windows, by title and app name. Only those windows are asked to close, even if the instance claims another while the confirmation is open. An instance with no windows yet shows **Cancel launch** instead, which acts at once.
+- **Save window positions as rules:** see [Saving window positions](#saving-window-positions).
 - **Edit config…:** opens `~/.config/locus/config.json`, first creating it from the built-in default if it doesn't exist. It never overwrites an existing file.
 - **Reload config**
 
@@ -198,6 +225,7 @@ gdbus call --session --dest org.gnome.Shell --object-path /io/github/gtnewton/Lo
 | `Release <instance>` | Stops managing the instance's windows and leaves them open. |
 | `List` | Running instances as `(id, layout, workspace number or 0, windows, windows still expected)`. |
 | `Layouts` | Layout names in the config. |
+| `Capture <dry_run>` | `true`: returns the config that **Save window positions as rules** would write, and writes nothing. `false`: saves it, as the menu does, and returns the summary. For readable dry-run output, use the `busctl` command under [Saving window positions](#saving-window-positions). |
 | `Reload` | Re-reads `config.json` and applies the rules to open windows that no running layout has claimed. If the file is unreadable or invalid, the old config stays and the call fails. |
 
 `Close` and `Release` also accept a layout name when exactly one instance of that layout is running.

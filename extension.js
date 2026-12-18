@@ -43,6 +43,11 @@
 //
 // "autostart" in the config names layouts to launch once per login.
 //
+// Capture ("Save window positions as rules" in the menu, D-Bus Capture):
+// rewrites the rules from where the open windows are now, after copying
+// config.json to a dated .bak. The only code that writes config.json other
+// than Edit config…'s first copy.
+//
 // metadata.json lists the "unlock-dialog" session mode so that locking the
 // screen doesn't disable the extension, which would forget every instance.
 // The menu is hidden while the screen is locked.
@@ -117,6 +122,10 @@ const DBUS_IFACE = `
       <arg type="as" direction="out" name="layouts"/>
     </method>
     <method name="Reload"/>
+    <method name="Capture">
+      <arg type="b" direction="in" name="dry_run"/>
+      <arg type="s" direction="out" name="result"/>
+    </method>
   </interface>
 </node>`;
 
@@ -215,6 +224,31 @@ function parseLayout(name, l) {
     return {name, workspace, activate: l.activate ?? true, items};
 }
 
+// "a.b" → "^a\.b$": an app name as a pattern that matches only that name.
+function exactPattern(name) {
+    return `^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
+}
+
+// JSON laid out the way config.json is written by hand: an object or array
+// holding only plain values goes on one line, anything else is spread out.
+function formatJson(v, indent = '') {
+    const plain = x => x === null || typeof x !== 'object';
+    if (plain(v))
+        return JSON.stringify(v);
+    const inner = `${indent}  `;
+    if (Array.isArray(v)) {
+        if (v.every(plain))
+            return `[${v.map(x => JSON.stringify(x)).join(', ')}]`;
+        return `[\n${v.map(x => inner + formatJson(x, inner)).join(',\n')}\n${indent}]`;
+    }
+    const entries = Object.entries(v);
+    if (entries.length === 0)
+        return '{}';
+    if (entries.every(([, x]) => plain(x)))
+        return `{ ${entries.map(([k, x]) => `${JSON.stringify(k)}: ${JSON.stringify(x)}`).join(', ')} }`;
+    return `{\n${entries.map(([k, x]) => `${inner}${JSON.stringify(k)}: ${formatJson(x, inner)}`).join(',\n')}\n${indent}}`;
+}
+
 function describeItem(item) {
     return item.app ?? item.argv.join(' ');
 }
@@ -260,6 +294,7 @@ export default class Locus extends Extension {
             List: () => this._list(),
             Layouts: () => [...this._config.layouts.keys()],
             Reload: () => this._reload(),
+            Capture: dryRun => this._capture(dryRun),
         });
         this._dbus.export(Gio.DBus.session, DBUS_PATH);
 
@@ -412,6 +447,145 @@ export default class Locus extends Extension {
             this._reload();   // same layouts, now read from the user's file
         }
         Gio.AppInfo.launch_default_for_uri(GLib.filename_to_uri(path, null), null);
+    }
+
+    // ---- capturing window positions ------------------------------------
+
+    // Rewrite the rules from where the windows are now. Each ordinary window
+    // that no running layout has claimed becomes a slot, oldest window first
+    // (the order Reload fills slots in): in the first rule that matches its
+    // app, whose slots are all replaced, or in a new rule for an app that has
+    // none. Rules for apps with no open window stay as they are, and so does
+    // everything else in the file. An old slot that still describes where its
+    // window is stays as written, so "100%" stays "100%".
+    //
+    // The old file is copied to a dated .bak before it is replaced; with no
+    // user file yet, the built-in default is the starting point. Then the
+    // config is reloaded, which leaves every captured window where it is.
+    // dryRun: return the new file's text and write nothing.
+    _capture(dryRun = false) {
+        const path = this._userConfigPath();
+        const exists = GLib.file_test(path, GLib.FileTest.EXISTS);
+        const from = exists ? path : GLib.build_filenamev([this.path, DEFAULT_CONFIG]);
+        let bytes, raw;
+        try {
+            [, bytes] = GLib.file_get_contents(from);
+            raw = JSON.parse(new TextDecoder().decode(bytes));
+        } catch (e) {
+            throw new Error(`cannot read ${from}: ${e.message}`);
+        }
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+            throw new Error(`${from}: not a JSON object`);
+        if (raw.rules !== undefined && !Array.isArray(raw.rules))
+            throw new Error(`${from}: "rules" must be an array`);
+        const rules = raw.rules ?? [];
+        const patterns = new Map();   // rule -> RegExp; a broken rule has none
+        for (const r of rules) {
+            try {
+                patterns.set(r, compilePattern(r?.match, 'rule'));
+            } catch {
+                // left as it is, as _loadConfig skips it
+            }
+        }
+
+        const captured = new Map();   // rule -> its new slots
+        const added = [];
+        let skipped = 0;
+        const wins = global.display.list_all_windows()
+            .filter(w => w.get_window_type() === Meta.WindowType.NORMAL && w.get_wm_class())
+            .sort((a, b) => a.get_stable_sequence() - b.get_stable_sequence());
+        for (const win of wins) {
+            const st = this._tracked.get(win);
+            if (st?.state === 'claimed' || st?.state === 'waiting' || win.is_fullscreen()) {
+                skipped++;
+                continue;
+            }
+            const cls = win.get_wm_class();
+            let rule = [...rules, ...added].find(r => patterns.get(r)?.test(cls));
+            if (!rule) {
+                rule = {match: exactPattern(cls), slots: []};
+                patterns.set(rule, compilePattern(rule.match, 'rule'));
+                added.push(rule);
+            }
+            const slots = captured.get(rule) ?? [];
+            captured.set(rule, slots);
+            const old = (Array.isArray(rule.slots) ? rule.slots : [])
+                .find(s => !slots.includes(s) && this._describes(win, s));
+            slots.push(old ?? this._slotFromWindow(win));
+            this._log(`capture: ${cls} "${win.get_title() ?? ''}": rule "${rule.match}" ` +
+                `slot ${slots.length - 1}${old ? ' (as before)' : ''}`);
+        }
+
+        let updated = 0;
+        for (const [rule, slots] of captured) {
+            const before = Array.isArray(rule.slots) ? rule.slots : [];
+            if (!added.includes(rule) &&
+                (slots.length !== before.length || slots.some((s, i) => s !== before[i])))
+                updated++;
+            rule.slots = slots;
+        }
+        const saved = [...captured.values()].reduce((n, s) => n + s.length, 0);
+        const skipNote = skipped ? `; ${plural(skipped, 'window')} skipped ` +
+            '(launched by a running layout, or full screen)' : '';
+        if (saved === 0)
+            throw new Error(`no windows to save${skipNote}`);
+        raw.rules = [...rules, ...added];
+        const text = `${formatJson(raw)}\n`;
+        if (dryRun)
+            return text;
+
+        let summary = `${plural(saved, 'window')}: ${plural(updated, 'rule')} updated, ` +
+            `${added.length} added${skipNote}.`;
+        if (updated === 0 && added.length === 0) {
+            this._log(`capture: ${summary} Nothing changed; config.json left alone`);
+            return `${summary} Nothing changed.`;
+        }
+        if (exists) {
+            const stamp = GLib.DateTime.new_now_local().format('%Y-%m-%dT%H%M%S');
+            const backup = `${path}.${stamp}.bak`;
+            GLib.file_set_contents(backup, bytes);   // throws before anything is replaced
+            summary += ` Old config saved as ${backup}.`;
+        } else {
+            GLib.mkdir_with_parents(GLib.path_get_dirname(path), 0o755);
+        }
+        GLib.file_set_contents(path, text);
+        this._log(`capture: ${summary}`);
+        this._reload();
+        try {
+            Main.notify('Locus: window positions saved', summary);
+        } catch (e) {
+            console.error(`${TAG} cannot show a notification: ${e.message}`);
+        }
+        return summary;
+    }
+
+    // The slot already says where this window is, sticky or not.
+    _describes(win, slot) {
+        return !!slot && typeof slot === 'object' && !Array.isArray(slot) &&
+            !!slot.sticky === win.is_on_all_workspaces() &&
+            this._inPlace({win, slot});
+    }
+
+    // A monitor-relative slot for where the window is now, clamped to the
+    // monitor's work area as _target would clamp it.
+    _slotFromWindow(win) {
+        const mon = win.get_monitor();
+        const slot = {monitor: this._monitorName(mon)};
+        if (isMaximized(win)) {
+            slot.maximize = true;
+        } else {
+            const wa = win.get_work_area_for_monitor(mon);
+            const r = win.get_frame_rect();
+            const x = Math.min(Math.max(0, r.x - wa.x), wa.width - 1);
+            const y = Math.min(Math.max(0, r.y - wa.y), wa.height - 1);
+            slot.x = x;
+            slot.y = y;
+            slot.width = Math.min(r.width, wa.width - x);
+            slot.height = Math.min(r.height, wa.height - y);
+        }
+        if (win.is_on_all_workspaces())
+            slot.sticky = true;
+        return slot;
     }
 
     _autostart() {
@@ -778,6 +952,8 @@ export default class Locus extends Extension {
         }
 
         menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        menu.addAction('Save window positions as rules', () =>
+            this._menuAction('Locus: cannot save window positions', () => this._capture()));
         menu.addAction('Edit config…', () =>
             this._menuAction('Locus: cannot open config.json', () => this._editConfig()));
         menu.addAction('Reload config', () =>
@@ -1113,15 +1289,35 @@ export default class Locus extends Extension {
             return global.display.get_monitor_index_for_rect(
                 new Mtk.Rectangle({x: slot.x, y: slot.y, width: 1, height: 1}));
         }
-        const d = global.display;
-        const order = Array.from({length: d.get_n_monitors()}, (_, i) => i)
-            .sort((a, b) => d.get_monitor_geometry(a).x - d.get_monitor_geometry(b).x);
+        const order = this._monitorOrder();
         const last = order.length - 1;
         const names = {left: 0, centre: Math.floor(last / 2), center: Math.floor(last / 2), right: last};
         const pos = typeof slot.monitor === 'string'
             ? names[slot.monitor.toLowerCase()] ?? 0
             : Number(slot.monitor) || 0;
         return order[Math.max(0, Math.min(pos, last))];
+    }
+
+    // Monitor indices, leftmost first.
+    _monitorOrder() {
+        const d = global.display;
+        return Array.from({length: d.get_n_monitors()}, (_, i) => i)
+            .sort((a, b) => d.get_monitor_geometry(a).x - d.get_monitor_geometry(b).x);
+    }
+
+    // What a slot calls this monitor, the inverse of _monitorFor: "left",
+    // "right", "centre" for the true middle of an odd number, else a number.
+    _monitorName(mon) {
+        const order = this._monitorOrder();
+        const pos = Math.max(0, order.indexOf(mon));
+        const last = order.length - 1;
+        if (last % 2 === 0 && pos === last / 2)
+            return 'centre';
+        if (pos === 0)
+            return 'left';
+        if (pos === last)
+            return 'right';
+        return pos;
     }
 
     // Resolve the slot to global pixels, clamped to the monitor's work area

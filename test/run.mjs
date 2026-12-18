@@ -430,7 +430,7 @@ const scenarios = {
             '-- Launch', 'proj', 'xml', 'partial', 'nowin', 'fixed',
             '-- Running', 'proj-1 · workspace 2 · 0 windows · 3 expected',
             '  Go to workspace', '  Release (leave windows open)', '  Cancel launch',
-            '--', 'Edit config…', 'Reload config',
+            '--', 'Save window positions as rules', 'Edit config…', 'Reload config',
         ]);
         openSettled(env, {cls: 'org.gnome.Ptyxis'});
         env.Main.panel.statusArea['locus@gtnewton.github.io'].menu.close();
@@ -451,7 +451,7 @@ const scenarios = {
     async menuNoLayouts() {
         const env = await setup({files: {}});
         env.Main.panel.statusArea['locus@gtnewton.github.io'].menu.open();
-        eq('placeholder when there are no layouts', env.menuText(), ['-- Launch', 'No layouts in config.json', '--', 'Edit config…', 'Reload config']);
+        eq('placeholder when there are no layouts', env.menuText(), ['-- Launch', 'No layouts in config.json', '--', 'Save window positions as rules', 'Edit config…', 'Reload config']);
         check('placeholder insensitive', !env.Main.panel.statusArea['locus@gtnewton.github.io'].menu.items[1].sensitive);
         noLeaks('menuNoLayouts', env);
     },
@@ -778,6 +778,146 @@ const scenarios = {
         eq('dialog not claimed', env.dbusCall('List')[0][3], 0);
         eq('dialog not tracked', d.handlerCount(), 0);
         noLeaks('dialogsIgnored', env);
+    },
+
+    async captureRewritesRules() {
+        let tb, ff, gedit, dlg;
+        const env = await setup({beforeEnable: e => {
+            tb = new e.Win({cls: 'thunderbird'});
+            ff = new e.Win({cls: 'firefox'});
+            gedit = new e.Win({cls: 'org.gnome.gedit'});
+            dlg = new e.Win({cls: 'firefox', type: 3});
+        }});
+        env.tick(5000);
+        ff.move_frame(false, 6500, 100);   // by hand, after its guard
+        env.dbusCall('Launch', 'xml');
+        const oxy = openSettled(env, {cls: 'oxygen', title: 'Oxygen XML Editor'});
+        env.tick(5000);
+        const before = env.files[CONFIG_PATH];
+        const rects = () => [tb, ff, gedit, oxy, env.other, dlg].map(w => w.rect);
+        const placed = rects();
+
+        const dry = env.dbusCall('Capture', true);
+        eq('dry run writes nothing', env.files[CONFIG_PATH], before);
+        eq('dry run makes no backup', Object.keys(env.files).filter(f => f.endsWith('.bak')), []);
+        const out = JSON.parse(dry);
+
+        const rule = m => out.rules.find(r => r.match === m);
+        eq('rule kept as written when its window is in place',
+            rule('^thunderbird').slots, CONFIG.rules[0].slots);
+        eq('moved window: its rule gets the new position, and only the slots in use',
+            rule('^firefox').slots, [{monitor: 'right', x: 100, y: 100, width: 1920, height: 1080}]);
+        eq('rule with no open window untouched', rule('^org\\.gnome\\.Ptyxis$'), CONFIG.rules[1]);
+        eq('window a layout claimed is not captured', rule('^oxygen'), CONFIG.rules[3]);
+        eq('new rule for an app with none, matching only that name',
+            rule('^org\\.gnome\\.gedit$')?.slots, [{monitor: 'centre', x: 440, y: 268, width: 800, height: 600}]);
+        check('new rules match their app', new RegExp(rule('^org\\.gnome\\.gedit$').match, 'i').test('org.gnome.gedit') &&
+            !new RegExp(rule('^org\\.gnome\\.gedit$').match, 'i').test('orgXgnomeXgedit'));
+        eq('new rules go after the old, oldest window first',
+            out.rules.map(r => r.match), ['^thunderbird', '^org\\.gnome\\.Ptyxis$', '^firefox', '^oxygen', '^org\\.gnome\\.gedit$', '^other$']);
+        eq('everything else kept, in order', Object.keys(out), Object.keys(CONFIG));
+        eq('layouts kept', out.layouts, CONFIG.layouts);
+        check('a slot is written on one line', dry.includes('{ "monitor": "left", "x": 725, "width": 1765, "sticky": true }'), dry);
+        check('argv arrays on one line', dry.includes('"argv": ["oxygen"]'));
+
+        const summary = env.dbusCall('Capture', false);
+        eq('summary', summary, '4 windows: 1 rule updated, 2 added; 1 window skipped ' +
+            '(launched by a running layout, or full screen). ' +
+            `Old config saved as ${CONFIG_PATH}.2026-12-18T120000.bak.`);
+        eq('old file backed up byte for byte', env.files[`${CONFIG_PATH}.2026-12-18T120000.bak`], before);
+        eq('written file is the dry run', env.files[CONFIG_PATH], dry);
+        eq('one notice', env.notices, [['Locus: window positions saved', summary]]);
+        check('reloaded', env.logs.some(([, m]) => /reloaded user config: 6 rule\(s\)/.test(m)));
+        env.tick(5000);
+        eq('no window moved', rects(), placed);
+        check('nothing re-applied', !env.logs.some(([, m]) => /re-applying/.test(m)));
+        const fresh = openSettled(env, {cls: 'org.gnome.gedit'});
+        env.tick(5000);
+        eq('a second gedit is left alone (one slot)', fresh.rect, {x: 3000, y: 300, width: 800, height: 600});
+
+        env.stamp = '2026-12-18T120500';
+        fresh.unmanage();
+        const again = env.dbusCall('Capture', false);
+        check('nothing changed: said so', /Nothing changed\.$/.test(again), again);
+        eq('nothing changed: no backup', Object.keys(env.files).filter(f => f.endsWith('.bak')).length, 1);
+        eq('nothing changed: file left alone', env.files[CONFIG_PATH], dry);
+        noLeaks('captureRewritesRules', env);
+    },
+
+    async captureFromDefault() {
+        let ed, files;
+        const env = await setup({
+            monitors: ONE_MONITOR,
+            files: {[DEFAULT_PATH]: DEFAULT_TEXT},
+            beforeEnable: e => {
+                files = new e.Win({cls: 'org.gnome.Nautilus'});
+                files.rect = {x: 100, y: 50, width: 900, height: 700};
+                ed = new e.Win({cls: 'org.gnome.TextEditor'});
+                ed.maximize(3);
+                ed.stick();
+            },
+        });
+        env.other.unmanage();
+        env.menuActivate('Save window positions as rules');
+        const out = JSON.parse(env.files[CONFIG_PATH]);
+        eq('user file made from the default plus rules', out.rules, [
+            {match: '^org\\.gnome\\.Nautilus$', slots: [{monitor: 'centre', x: 100, y: 18, width: 900, height: 700}]},
+            {match: '^org\\.gnome\\.TextEditor$', slots: [{monitor: 'centre', maximize: true, sticky: true}]},
+        ]);
+        eq('default layouts carried over', Object.keys(out.layouts), Object.keys(JSON.parse(DEFAULT_TEXT).layouts));
+        eq('no backup without a user file', Object.keys(env.files).filter(f => f.endsWith('.bak')), []);
+        check('directory made', env.dirs.includes('/home/u/.config/locus'));
+        env.Main.panel.statusArea['locus@gtnewton.github.io'].menu.open();
+        eq('menu now reads the user file', env.menuText()[0], '-- Launch');
+        eq('no error', env.notifications, []);
+        noLeaks('captureFromDefault', env);
+    },
+
+    async captureFourMonitors() {
+        const mons = [0, 1, 2, 3].map(i => ({x: i * 1920, y: 0, width: 1920, height: 1080, top: i === 0 ? 32 : 0}));
+        let wins;
+        const env = await setup({
+            monitors: mons, config: {log: true, rules: []},
+            beforeEnable: e => {
+                wins = [3, 1, 0, 2].map(i => {
+                    const w = new e.Win({cls: `app${i}`});
+                    w.rect = {x: i * 1920 + 10, y: 40, width: 600, height: 400};
+                    return w;
+                });
+            },
+        });
+        env.other.unmanage();
+        const out = JSON.parse(env.dbusCall('Capture', true));
+        eq('monitors named left, 1, 2, right (no true middle)',
+            out.rules.map(r => r.slots[0].monitor), ['right', 1, 'left', 2]);
+        env.dbusCall('Capture', false);
+        env.tick(5000);
+        eq('every window stays put after the reload', wins.map(w => w.rect.x), [5770, 1930, 10, 3850]);
+        noLeaks('captureFourMonitors', env);
+    },
+
+    async captureFailures() {
+        const env = await setup();
+        const good = env.files[CONFIG_PATH];
+        env.other.rect = {x: 100, y: 500, width: 300, height: 300};
+
+        env.readOnly = true;
+        env.menuActivate('Save window positions as rules');
+        eq('backup failure: config untouched', env.files[CONFIG_PATH], good);
+        check('backup failure: error shown', env.notifications.some(([t, b]) =>
+            t === 'Locus: cannot save window positions' && /Permission denied/.test(b)));
+        eq('backup failure: no notice', env.notices, []);
+        env.readOnly = false;
+
+        env.files[CONFIG_PATH] = '{ broken';
+        throws('broken config: refused', () => env.dbusCall('Capture', false), /cannot read .*config\.json/);
+        eq('broken config: left as it was', env.files[CONFIG_PATH], '{ broken');
+        eq('broken config: no backup', Object.keys(env.files).filter(f => f.endsWith('.bak')), []);
+
+        env.files[CONFIG_PATH] = good;
+        env.other.full = true;
+        throws('nothing to save', () => env.dbusCall('Capture', false), /no windows to save; 1 window skipped/);
+        noLeaks('captureFailures', env);
     },
 };
 

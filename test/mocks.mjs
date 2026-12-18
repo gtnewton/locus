@@ -18,7 +18,7 @@ export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_
     const windows = [];
     const launches = [];
     const logs = [];
-    const env = {files, launches, logs, windows, failCmd: null, dbus: null, opened: [], dirs: [], readOnly: false};
+    const env = {files, launches, logs, windows, failCmd: null, dbus: null, opened: [], dirs: [], readOnly: false, stamp: '2026-12-18T120000'};
 
     const GLib = {
         PRIORITY_DEFAULT: 0,
@@ -60,6 +60,7 @@ export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_
         path_get_dirname: path => path.replace(/\/[^/]*$/, '') || '/',
         filename_to_uri: (path, _host) => `file://${path}`,
         shell_quote: s => `'${s.replace(/'/g, "'\\''")}'`,
+        DateTime: {new_now_local: () => ({format: _fmt => env.stamp})},
     };
 
     // Run every source due within ms, in order; callbacks may add more.
