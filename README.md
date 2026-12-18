@@ -1,5 +1,17 @@
 # Locus
 
+**Every window in its place, every time you log in.**
+
+If you run GNOME across more than one monitor, you know the routine. You log in, and your mail lands on the wrong screen, chat opens at whatever size it fancies, and the browser sits on top of the editor. You drag everything back where it belongs. Tomorrow you do it again.
+
+Locus does the dragging for you. Tell it once where each app goes, and from then on it puts each window there as it opens. It can also start a whole set of apps at once, say an editor, a browser and a couple of terminals for one project, on a workspace of their own and laid out the way you like. When you're done, it closes the set in one go.
+
+Only one monitor? It's for you too, if you have firm views on exactly where every window goes, down to the pixel.
+
+To try it, install it (below), launch one of the built-in examples from its menu in the top bar, then choose **Edit config…** to make your own. Everything after this point is the detail.
+
+## What it does
+
 A GNOME Shell extension (`locus@gtnewton.github.io`) for Wayland, GNOME 46–51. It does two things:
 
 - **Passive rules:** when a chosen app opens a window, it puts the window at a fixed position and size, or maximizes it on a given monitor.
