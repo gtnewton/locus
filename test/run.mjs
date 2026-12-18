@@ -246,6 +246,51 @@ const scenarios = {
         noLeaks('titleWait', env);
     },
 
+    // Oxygen XML on GNOME 50: the splash is a normal window of the app's own
+    // class and title, claimed first; the real window follows it.
+    async splashScreen() {
+        const env = await setup();
+        env.dbusCall('Launch', 'xml');
+        const splash = env.open({cls: 'oxygen', title: 'Oxygen XML Editor'});
+        env.tick(3000);
+        eq('splash claimed', env.dbusCall('List'), [['xml-1', 'xml', 1, 1, 0]]);
+        splash.unmanage();
+        eq('splash gone: waiting again, instance kept', env.dbusCall('List'), [['xml-1', 'xml', 1, 0, 1]]);
+        check('logged the re-arm', env.logs.some(([, m]) => /closed soon after it was claimed/.test(m)));
+        env.tick(14000);   // a fresh claimMs from the splash going, not from the launch
+        const main = openSettled(env, {cls: 'oxygen', title: 'Untitled - Oxygen XML Editor'});
+        check('real window claimed and placed', main.max === 3);
+        eq('List', env.dbusCall('List'), [['xml-1', 'xml', 1, 1, 0]]);
+        env.dbusCall('Close', 'xml-1');
+        eq('Close asks the real window', main.deleted, 1);
+        main.unmanage();
+        eq('instance ends', env.dbusCall('List'), []);
+
+        // Closing the layout before claimMs is up is not a splash: no re-arm.
+        env.dbusCall('Launch', 'xml');
+        const w = openSettled(env, {cls: 'oxygen', title: 'Oxygen XML Editor'});
+        env.dbusCall('Close', 'xml-2');
+        w.unmanage();
+        eq('closed by Close: instance ends', env.dbusCall('List'), []);
+
+        // A window closed by hand after claimMs is gone for good.
+        env.dbusCall('Launch', 'xml');
+        const late = openSettled(env, {cls: 'oxygen', title: 'Oxygen XML Editor'});
+        env.tick(15000);
+        late.unmanage();
+        eq('closed after claimMs: instance ends', env.dbusCall('List'), []);
+
+        // Re-armed but no window comes: the usual expiry warning, then the end.
+        env.dbusCall('Launch', 'xml');
+        const s2 = env.open({cls: 'oxygen', title: 'Oxygen XML Editor'});
+        env.tick(1000);
+        s2.unmanage();
+        env.tick(15000);
+        check('expiry warns after a re-arm', env.logs.some(([l, m]) => l === 'warn' && /xml-4: no window matching/.test(m)));
+        eq('and the instance ends', env.dbusCall('List'), []);
+        noLeaks('splashScreen', env);
+    },
+
     async launchQueue() {
         const env = await setup();
         env.dbusCall('Launch', 'proj');
@@ -999,8 +1044,9 @@ const scenarios = {
         const note = d.find(env.mocks.St.Label);
         eq('dialog open', d.state, 'open');
         eq('suggests the apps\' names', entry.get_text(), 'Other');
-        eq('suggestion selected, so typing replaces it', entry.clutter_text.selection, [0, -1]);
-        check('entry has the focus', d.focus === entry.clutter_text);
+        eq('suggestion selected when the entry gets focus, so typing replaces it',
+            d.selectionAtFocus, [0, -1]);
+        check('entry has the key focus when the dialog opens', d.keyFocus === entry.clutter_text);
         check('says what is saved', /1 window: Other\./.test(d.texts()[1]), d.texts()[1]);
         entry.clutter_text.set_text('proj');
         eq('warns before replacing', note.text, 'This replaces the layout "proj".');

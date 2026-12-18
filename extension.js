@@ -23,6 +23,8 @@
 // item's slot. A claimed window skips the passive rules. Windows are never
 // matched by process ID: Firefox, Chrome, Thunderbird and GtkApplication apps
 // hand a new launch to the copy already running, so the PID never matches.
+// A claimed window that goes within claimMs of its claim is taken for a
+// splash screen, and the item waits claimMs again for the next window.
 //
 // A slot is either:
 //   monitor-relative — has "monitor": "left" | "centre" | "right" or a number
@@ -747,9 +749,11 @@ export default class Locus extends Extension {
                 this._dialog = null;
         });
         this._dialog = dialog;
-        dialog.open();
-        dialog.setInitialKeyFocus(entry.clutter_text);
+        // Both before open(): its pushModal() hands key focus to the initial
+        // key focus there and then, else to the Save button.
         entry.clutter_text.set_selection(0, -1);   // typing replaces the suggestion
+        dialog.setInitialKeyFocus(entry.clutter_text);
+        dialog.open();
     }
 
     // The slot already says where this window is, sticky or not (when that
@@ -888,12 +892,18 @@ export default class Locus extends Extension {
             this._endInstance(inst, 'nothing could be launched');
             return;
         }
+        this._armExpiry(inst);
+        this._log(`${inst.id}: launched ${inst.pending} item(s) on workspace ${ws.index() + 1}`);
+    }
+
+    // Give the instance's pending items claimMs (from now) to show a window.
+    _armExpiry(inst) {
+        this._removeSource(inst, 'expiryId');
         inst.expiryId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this._config.claimMs, () => {
             inst.expiryId = 0;
             this._expire(inst);
             return GLib.SOURCE_REMOVE;
         });
-        this._log(`${inst.id}: launched ${inst.pending} item(s) on workspace ${ws.index() + 1}`);
     }
 
     _launchItem(item, ws, time) {
@@ -963,6 +973,7 @@ export default class Locus extends Extension {
         inst.pending--;
         this._stopTitleWait(st);
         st.state = 'claimed';
+        st.claimedAt = GLib.get_monotonic_time();
         st.inst = inst;
         st.item = item;
         st.slot = item.slot;
@@ -1058,6 +1069,7 @@ export default class Locus extends Extension {
             this._endInstance(inst, 'closed');
             return;
         }
+        inst.closing = true;   // windows going now are not splash screens
         const time = global.display.get_current_time_roundtrip();
         for (const win of wins)
             win.delete(time);
@@ -1599,12 +1611,31 @@ export default class Locus extends Extension {
             this._slots?.[st.ruleIdx]?.[st.slotIdx] === st.win)
             this._slots[st.ruleIdx][st.slotIdx] = null;
         const inst = st.state === 'claimed' ? st.inst : null;
+        const splash = inst && !inst.closing && this._instances.get(inst.id) === inst &&
+            GLib.get_monotonic_time() - st.claimedAt < this._config.claimMs * 1000;
+        const name = this._name(st);
         this._drop(st);
-        if (inst) {
-            inst.windows.delete(st.win);
-            if (inst.windows.size === 0 && inst.pending === 0)
-                this._endInstance(inst, 'all its windows closed');
+        if (!inst)
+            return;
+        inst.windows.delete(st.win);
+        if (splash) {
+            this._rearm(inst, st.item, name);
+            return;
         }
+        if (inst.windows.size === 0 && inst.pending === 0)
+            this._endInstance(inst, 'all its windows closed');
+    }
+
+    // A claimed window that went within claimMs of being claimed was most
+    // likely a splash screen: Oxygen XML's is a normal window of the app's
+    // own class and title, and the real window follows it. Wait for the next
+    // matching window in its place, claimMs again.
+    _rearm(inst, item, name) {
+        this._expectations.push({inst, item});
+        inst.pending++;
+        this._armExpiry(inst);
+        this._log(`${name}: closed soon after it was claimed (a splash screen?); ` +
+            `waiting for another window for ${describeItem(item)}`);
     }
 
     _drop(st) {

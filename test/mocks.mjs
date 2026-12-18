@@ -36,6 +36,7 @@ export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_
             if (!sources.delete(id))
                 throw new Error(`source_remove: no source ${id}`);
         },
+        get_monotonic_time: () => now * 1000,
         build_filenamev: parts => parts.join('/'),
         get_user_config_dir: () => '/home/u/.config',
         get_home_dir: () => '/home/u',
@@ -539,8 +540,13 @@ export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_
                 this.buttons.push(info);
             }
 
+            // Like the shell's pushModal(): key focus goes to the initial key
+            // focus as it stands when open() runs (else the default button),
+            // so setInitialKeyFocus() after open() comes too late.
             open() {
                 this.state = 'open';
+                this.keyFocus = this.focus ?? 'default button';
+                this.selectionAtFocus = this.focus?.selection ?? null;
             }
 
             setInitialKeyFocus(actor) {

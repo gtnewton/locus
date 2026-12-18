@@ -171,6 +171,7 @@ Layout-level keys:
 - Launching records one *expectation* per item. The next window whose app name (and title, if given) matches claims the oldest matching expectation. It moves to the layout's workspace and goes into the item's slot.
 - Claimed windows skip the passive rules entirely. That is how the default Firefox can sit on the right monitor while a layout's Firefox goes on the left.
 - Windows are **not** matched by process ID. Firefox, Chrome, Thunderbird, VS Code and GtkApplication apps such as ptyxis pass a new launch to the copy already running.
+- A claimed window that closes within `claimMs` of being claimed is taken for a splash screen. Oxygen XML's splash, for one, has the same app name and title as the editor. The item then waits `claimMs` again, and the next matching window takes its slot. Closing the layout doesn't count.
 
 **Known limitations:**
 
