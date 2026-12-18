@@ -73,6 +73,10 @@ Click the grid icon.
   then choose this. Locus writes a rule for each app from where its windows
   are, and from then on puts that app's windows back there when they open.
   Your config is backed up first, to `~/.config/locus/config.json.<date>.bak`.
+- **Save this workspace as a layout…:** turns the windows on the workspace
+  you're looking at into a layout under **Launch**, named after its apps
+  unless you type a name. `REFERENCE.md` explains what it can and can't
+  work out on its own (for example, which project a VS Code window had open).
 - **Edit config…:** opens `~/.config/locus/config.json` to change rules and
   layouts by hand (creating it from the examples the first time). Save it,
   then choose **Reload config**. `REFERENCE.md` describes the format.

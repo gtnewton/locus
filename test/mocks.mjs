@@ -533,6 +533,25 @@ export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_
                 this.state = 'open';
             }
 
+            setInitialKeyFocus(actor) {
+                this.focus = actor;
+            }
+
+            // The first descendant of the content of this class.
+            find(cls) {
+                const walk = a => {
+                    if (a instanceof cls)
+                        return a;
+                    for (const c of a.children ?? []) {
+                        const f = walk(c);
+                        if (f)
+                            return f;
+                    }
+                    return null;
+                };
+                return walk(this.contentLayout);
+            }
+
             close() {
                 if (this.state !== 'open')
                     return;
@@ -637,12 +656,58 @@ export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_
         workspace_manager: wm,
         create_app_launch_context: (time, ws) => ({time, ws}),
     };
+    class ClutterText extends Emitter {
+        constructor(text) {
+            super();
+            this.text = text;
+            this.selection = null;
+        }
+
+        get_text() {
+            return this.text;
+        }
+
+        set_text(t) {
+            this.text = t;
+            this.emit('text-changed');
+        }
+
+        set_selection(start, end) {
+            this.selection = [start, end];
+        }
+    }
     const St = {
         Icon: class extends Actor {},
+        Label: class extends Actor {},
+        Entry: class extends Actor {
+            constructor({text = '', ...props} = {}) {
+                super(props);
+                this.clutter_text = new ClutterText(text);
+            }
+
+            get_text() {
+                return this.clutter_text.get_text();
+            }
+        },
+    };
+    // Shell.WindowTracker: a window's app is "<class>.desktop", named by
+    // env.appNames or after its class; classes starting "weird" have no
+    // desktop file (a window-backed app).
+    env.appNames = {};
+    const Shell = {
+        WindowTracker: {
+            get_default: () => ({
+                get_window_app: w => ({
+                    is_window_backed: () => w.cls.startsWith('weird'),
+                    get_id: () => w.cls.startsWith('weird') ? `window:${w.seq}` : `${w.cls}.desktop`,
+                    get_name: () => env.appNames[w.cls] ?? w.cls,
+                }),
+            }),
+        },
     };
     const Clutter = {KEY_Escape: 0xff1b};
 
-    env.mocks = {GLib, Gio, Meta, Mtk, St, Clutter, Extension, Main, PanelMenu, PopupMenu, ModalDialog, Dialog};
+    env.mocks = {GLib, Gio, Meta, Mtk, Shell, St, Clutter, Extension, Main, PanelMenu, PopupMenu, ModalDialog, Dialog};
     env.captureConsole = {
         log: m => logs.push(['log', m]),
         warn: m => logs.push(['warn', m]),

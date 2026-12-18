@@ -39,14 +39,18 @@
 //     --method io.github.gtnewton.Locus.Launch default
 //
 // Top-bar menu: launch a layout, and go to, release or close (after a
-// confirmation listing the windows) a running instance.
+// confirmation listing the windows) a running instance. Per layout,
+// "quickClose" swaps the submenu for one Close item and "confirmClose": false
+// drops the confirmation.
 //
 // "autostart" in the config names layouts to launch once per login.
 //
 // Capture ("Save window positions as rules" in the menu, D-Bus Capture):
-// rewrites the rules from where the open windows are now, after copying
-// config.json to a dated .bak. The only code that writes config.json other
-// than Edit config…'s first copy.
+// rewrites the rules from where the open windows are now. Save layout ("Save
+// this workspace as a layout…", D-Bus SaveLayout) writes the current
+// workspace's windows as a named layout. Both copy config.json to a dated
+// .bak first; with Edit config…'s first copy they are the only code that
+// writes config.json.
 //
 // metadata.json lists the "unlock-dialog" session mode so that locking the
 // screen doesn't disable the extension, which would forget every instance.
@@ -57,6 +61,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import Mtk from 'gi://Mtk';
+import Shell from 'gi://Shell';
 import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Dialog from 'resource:///org/gnome/shell/ui/dialog.js';
@@ -123,6 +128,11 @@ const DBUS_IFACE = `
     </method>
     <method name="Reload"/>
     <method name="Capture">
+      <arg type="b" direction="in" name="dry_run"/>
+      <arg type="s" direction="out" name="result"/>
+    </method>
+    <method name="SaveLayout">
+      <arg type="s" direction="in" name="name"/>
       <arg type="b" direction="in" name="dry_run"/>
       <arg type="s" direction="out" name="result"/>
     </method>
@@ -201,6 +211,7 @@ function parseItem(it, where) {
         re: compilePattern(it.match, `${where} "match"`),
         titleRe: it.title === undefined ? null : compilePattern(it.title, `${where} "title"`),
         slot: it.slot ?? null,
+        raw: it,   // as written, for Save layout
     };
 }
 
@@ -221,7 +232,11 @@ function parseLayout(name, l) {
     }
     if (items.length === 0)
         throw new Error(`layout "${name}": no usable items`);
-    return {name, workspace, activate: l.activate ?? true, items};
+    return {
+        name, workspace, activate: l.activate ?? true, items,
+        quickClose: l.quickClose === true,
+        confirmClose: l.confirmClose !== false,
+    };
 }
 
 // "a.b" → "^a\.b$": an app name as a pattern that matches only that name.
@@ -295,6 +310,7 @@ export default class Locus extends Extension {
             Layouts: () => [...this._config.layouts.keys()],
             Reload: () => this._reload(),
             Capture: dryRun => this._capture(dryRun),
+            SaveLayout: (name, dryRun) => this._saveLayout(name, dryRun),
         });
         this._dbus.export(Gio.DBus.session, DBUS_PATH);
 
@@ -464,18 +480,8 @@ export default class Locus extends Extension {
     // config is reloaded, which leaves every captured window where it is.
     // dryRun: return the new file's text and write nothing.
     _capture(dryRun = false) {
-        const path = this._userConfigPath();
-        const exists = GLib.file_test(path, GLib.FileTest.EXISTS);
-        const from = exists ? path : GLib.build_filenamev([this.path, DEFAULT_CONFIG]);
-        let bytes, raw;
-        try {
-            [, bytes] = GLib.file_get_contents(from);
-            raw = JSON.parse(new TextDecoder().decode(bytes));
-        } catch (e) {
-            throw new Error(`cannot read ${from}: ${e.message}`);
-        }
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw))
-            throw new Error(`${from}: not a JSON object`);
+        const file = this._readConfigForWrite();
+        const {from, raw} = file;
         if (raw.rules !== undefined && !Array.isArray(raw.rules))
             throw new Error(`${from}: "rules" must be an array`);
         const rules = raw.rules ?? [];
@@ -534,29 +540,180 @@ export default class Locus extends Extension {
         if (dryRun)
             return text;
 
-        let summary = `${plural(saved, 'window')}: ${plural(updated, 'rule')} updated, ` +
+        const summary = `${plural(saved, 'window')}: ${plural(updated, 'rule')} updated, ` +
             `${added.length} added${skipNote}.`;
         if (updated === 0 && added.length === 0) {
             this._log(`capture: ${summary} Nothing changed; config.json left alone`);
             return `${summary} Nothing changed.`;
         }
+        return this._writeConfig(file, text, summary, 'Locus: window positions saved');
+    }
+
+    // The file Capture and Save layout start from: the user's config, or
+    // the built-in default when there is none yet. Throws if it can't be
+    // read or isn't a JSON object, before anything is written.
+    _readConfigForWrite() {
+        const path = this._userConfigPath();
+        const exists = GLib.file_test(path, GLib.FileTest.EXISTS);
+        const from = exists ? path : GLib.build_filenamev([this.path, DEFAULT_CONFIG]);
+        let bytes, raw;
+        try {
+            [, bytes] = GLib.file_get_contents(from);
+            raw = JSON.parse(new TextDecoder().decode(bytes));
+        } catch (e) {
+            throw new Error(`cannot read ${from}: ${e.message}`);
+        }
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+            throw new Error(`${from}: not a JSON object`);
+        return {path, exists, from, bytes, raw};
+    }
+
+    // Copy the old file to a dated .bak, write the new text, reload, and
+    // notify. Returns the summary, with where the backup went.
+    _writeConfig({path, exists, bytes}, text, summary, title) {
         if (exists) {
             const stamp = GLib.DateTime.new_now_local().format('%Y-%m-%dT%H%M%S');
-            const backup = `${path}.${stamp}.bak`;
+            let backup = `${path}.${stamp}.bak`;
+            for (let n = 2; GLib.file_test(backup, GLib.FileTest.EXISTS); n++)
+                backup = `${path}.${stamp}-${n}.bak`;   // never overwrite an older backup
             GLib.file_set_contents(backup, bytes);   // throws before anything is replaced
             summary += ` Old config saved as ${backup}.`;
         } else {
             GLib.mkdir_with_parents(GLib.path_get_dirname(path), 0o755);
         }
         GLib.file_set_contents(path, text);
-        this._log(`capture: ${summary}`);
+        this._log(summary);
         this._reload();
         try {
-            Main.notify('Locus: window positions saved', summary);
+            Main.notify(title, summary);
         } catch (e) {
             console.error(`${TAG} cannot show a notification: ${e.message}`);
         }
         return summary;
+    }
+
+    // ---- saving a workspace as a layout --------------------------------
+
+    // What a layout saved from the current workspace would hold: its
+    // ordinary windows, oldest first, as layout items. Windows on every
+    // workspace (sticky) belong to no one workspace and are left out, as
+    // are full-screen windows and ones waiting for a layout's title. A
+    // window a layout claimed keeps its item (command, title pattern) with
+    // its position brought up to date; any other is launched by its app.
+    _layoutCandidates() {
+        const tracker = Shell.WindowTracker.get_default();
+        const items = [];
+        const names = [];
+        let skipped = 0;
+        const wins = global.workspace_manager.get_active_workspace().list_windows()
+            .filter(w => w.get_window_type() === Meta.WindowType.NORMAL &&
+                w.get_wm_class() && !w.is_on_all_workspaces())
+            .sort((a, b) => a.get_stable_sequence() - b.get_stable_sequence());
+        for (const win of wins) {
+            const st = this._tracked.get(win);
+            const app = tracker.get_window_app(win);
+            const known = app && !app.is_window_backed();
+            const claimed = st?.state === 'claimed' && st.item;
+            if (st?.state === 'waiting' || win.is_fullscreen() || (!claimed && !known)) {
+                skipped++;
+                continue;
+            }
+            const old = claimed ? st.item.raw.slot : null;
+            const slot = this._describes(win, old) ? old : this._slotFromWindow(win);
+            items.push(claimed
+                ? {...st.item.raw, slot}
+                : {app: app.get_id().replace(/\.desktop$/, ''), match: exactPattern(win.get_wm_class()), slot});
+            const name = known ? app.get_name() : win.get_wm_class();
+            if (!names.includes(name))
+                names.push(name);
+        }
+        return {items, names, skipped};
+    }
+
+    // Save the current workspace's windows as the layout called name, or by
+    // its apps' names if name is empty. A layout of that name is replaced,
+    // keeping its own settings (workspace, activate, …); a new one gets the
+    // defaults written out, so they can be found and changed.
+    // dryRun: return the new file's text and write nothing.
+    _saveLayout(name = '', dryRun = false) {
+        const {items, names, skipped} = this._layoutCandidates();
+        const skipNote = skipped ? `; ${plural(skipped, 'window')} skipped ` +
+            '(full screen, or no app to launch it with)' : '';
+        if (items.length === 0)
+            throw new Error(`no windows on this workspace to save${skipNote}`);
+        name = String(name ?? '').trim() || names.join(' + ');
+
+        const file = this._readConfigForWrite();
+        const {from, raw} = file;
+        if (raw.layouts !== undefined &&
+            (!raw.layouts || typeof raw.layouts !== 'object' || Array.isArray(raw.layouts)))
+            throw new Error(`${from}: "layouts" must be an object`);
+        raw.layouts ??= {};
+        const old = raw.layouts[name];
+        const keep = old && typeof old === 'object' && !Array.isArray(old) ? old : null;
+        const layout = keep
+            ? {...keep, items}
+            : {workspace: 'new', activate: true, quickClose: false, confirmClose: true, items};
+        const text = `${formatJson({...raw, layouts: {...raw.layouts, [name]: layout}})}\n`;
+        if (dryRun)
+            return text;
+
+        const summary = `Layout "${name}": ${plural(items.length, 'window')}` +
+            `${old !== undefined ? ', replacing the old one' : ''}${skipNote}.`;
+        if (keep && JSON.stringify(keep) === JSON.stringify(layout)) {
+            this._log(`save layout: ${summary} Nothing changed; config.json left alone`);
+            return `${summary} Nothing changed.`;
+        }
+        return this._writeConfig(file, text, summary, 'Locus: layout saved');
+    }
+
+    // The menu's way in: ask for a name, suggesting the apps' names.
+    _saveLayoutDialog() {
+        this._closeDialog();
+        const {items, names} = this._layoutCandidates();
+        if (items.length === 0) {
+            Main.notifyError('Locus: nothing to save',
+                'This workspace has no windows a layout could launch.');
+            return;
+        }
+        const suggested = names.join(' + ');
+        const dialog = new ModalDialog.ModalDialog();
+        const content = new Dialog.MessageDialogContent({
+            title: 'Save this workspace as a layout',
+            description: `${plural(items.length, 'window')}: ${names.join(', ')}. ` +
+                'The layout appears under Launch with this name.',
+        });
+        dialog.contentLayout.add_child(content);
+        const entry = new St.Entry({text: suggested, hint_text: suggested, can_focus: true});
+        content.add_child(entry);
+        const note = new St.Label({text: ''});
+        content.add_child(note);
+        const update = () => {
+            const n = entry.get_text().trim() || suggested;
+            note.text = this._config.layouts.has(n) ? `This replaces the layout "${n}".` : '';
+        };
+        entry.clutter_text.connect('text-changed', update);
+        update();
+        const save = () => {
+            const n = entry.get_text();
+            dialog.close(global.display.get_current_time_roundtrip());
+            this._menuAction('Locus: cannot save the layout', () => this._saveLayout(n));
+        };
+        entry.clutter_text.connect('activate', save);
+        dialog.addButton({
+            label: 'Cancel',
+            action: () => dialog.close(global.display.get_current_time_roundtrip()),
+            key: Clutter.KEY_Escape,
+        });
+        dialog.addButton({label: 'Save', action: save, default: true});
+        dialog.connect('closed', () => {
+            if (this._dialog === dialog)
+                this._dialog = null;
+        });
+        this._dialog = dialog;
+        dialog.open();
+        dialog.setInitialKeyFocus(entry.clutter_text);
+        entry.clutter_text.set_selection(0, -1);   // typing replaces the suggestion
     }
 
     // The slot already says where this window is, sticky or not.
@@ -770,6 +927,7 @@ export default class Locus extends Extension {
         this._stopTitleWait(st);
         st.state = 'claimed';
         st.inst = inst;
+        st.item = item;
         st.slot = item.slot;
         inst.windows.add(st.win);
         this._log(`${this._name(st)}: claimed by ${inst.id} (${describeItem(item)})`);
@@ -935,25 +1093,34 @@ export default class Locus extends Extension {
             parts.push(plural(wins, 'window'));
             if (expected)
                 parts.push(`${expected} expected`);
-            const sub = new PopupMenu.PopupSubMenuMenuItem(parts.join(' · '));
+            const label = parts.join(' · ');
+            const confirm = wins > 0 && inst.layout.confirmClose;
+            const close = () => {
+                if (confirm)
+                    this._confirmClose(inst);
+                else
+                    this._menuAction(`Locus: cannot close ${id}`, () => this._close(inst.id));
+            };
+            // "quickClose": one item that closes, in place of the submenu.
+            if (inst.layout.quickClose) {
+                menu.addAction(`${wins > 0 ? 'Close' : 'Cancel'} ${label}${confirm ? '…' : ''}`, close);
+                continue;
+            }
+            const sub = new PopupMenu.PopupSubMenuMenuItem(label);
             if (ws) {
                 sub.menu.addAction('Go to workspace', () =>
                     inst.workspace.activate(global.display.get_current_time_roundtrip()));
             }
             sub.menu.addAction('Release (leave windows open)', () =>
                 this._menuAction(`Locus: cannot release ${id}`, () => this._release(inst.id)));
-            sub.menu.addAction(wins > 0 ? 'Close windows…' : 'Cancel launch', () => {
-                if (wins > 0)
-                    this._confirmClose(inst);
-                else
-                    this._menuAction(`Locus: cannot close ${id}`, () => this._close(inst.id));
-            });
+            sub.menu.addAction(wins === 0 ? 'Cancel launch' : confirm ? 'Close windows…' : 'Close windows', close);
             menu.addMenuItem(sub);
         }
 
         menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         menu.addAction('Save window positions as rules', () =>
             this._menuAction('Locus: cannot save window positions', () => this._capture()));
+        menu.addAction('Save this workspace as a layout…', () => this._saveLayoutDialog());
         menu.addAction('Edit config…', () =>
             this._menuAction('Locus: cannot open config.json', () => this._editConfig()));
         menu.addAction('Reload config', () =>
@@ -1047,6 +1214,7 @@ export default class Locus extends Extension {
             slotIdx: -1,
             slot: null,
             inst: null,
+            item: null,
             count: 0,
             guarding: false,
             started: false,

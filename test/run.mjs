@@ -430,7 +430,7 @@ const scenarios = {
             '-- Launch', 'proj', 'xml', 'partial', 'nowin', 'fixed',
             '-- Running', 'proj-1 · workspace 2 · 0 windows · 3 expected',
             '  Go to workspace', '  Release (leave windows open)', '  Cancel launch',
-            '--', 'Save window positions as rules', 'Edit config…', 'Reload config',
+            '--', 'Save window positions as rules', 'Save this workspace as a layout…', 'Edit config…', 'Reload config',
         ]);
         openSettled(env, {cls: 'org.gnome.Ptyxis'});
         env.Main.panel.statusArea['locus@gtnewton.github.io'].menu.close();
@@ -451,7 +451,7 @@ const scenarios = {
     async menuNoLayouts() {
         const env = await setup({files: {}});
         env.Main.panel.statusArea['locus@gtnewton.github.io'].menu.open();
-        eq('placeholder when there are no layouts', env.menuText(), ['-- Launch', 'No layouts in config.json', '--', 'Save window positions as rules', 'Edit config…', 'Reload config']);
+        eq('placeholder when there are no layouts', env.menuText(), ['-- Launch', 'No layouts in config.json', '--', 'Save window positions as rules', 'Save this workspace as a layout…', 'Edit config…', 'Reload config']);
         check('placeholder insensitive', !env.Main.panel.statusArea['locus@gtnewton.github.io'].menu.items[1].sensitive);
         noLeaks('menuNoLayouts', env);
     },
@@ -918,6 +918,152 @@ const scenarios = {
         env.other.full = true;
         throws('nothing to save', () => env.dbusCall('Capture', false), /no windows to save; 1 window skipped/);
         noLeaks('captureFailures', env);
+    },
+
+    async saveLayoutFromRunning() {
+        const env = await setup();
+        env.appNames = {'org.gnome.Ptyxis': 'ptyxis', firefox: 'Firefox'};
+        env.dbusCall('Launch', 'proj');
+        const t1 = openSettled(env, {cls: 'org.gnome.Ptyxis', title: 'a'});
+        const t2 = openSettled(env, {cls: 'org.gnome.Ptyxis', title: 'b'});
+        const ff = openSettled(env, {cls: 'firefox'});
+        env.tick(5000);
+        t2.move_resize_frame(false, 4480, 100, 1000, 800);   // by hand
+        const before = env.files[CONFIG_PATH];
+
+        const out = JSON.parse(env.dbusCall('SaveLayout', '', true));
+        eq('dry run writes nothing', env.files[CONFIG_PATH], before);
+        const proj = CONFIG.layouts.proj.items;
+        eq('named after its apps, with the defaults written out', out.layouts['ptyxis + Firefox'], {
+            workspace: 'new', activate: true, quickClose: false, confirmClose: true,
+            items: [
+                proj[0],
+                {...proj[1], slot: {monitor: 'centre', x: 1920, y: 68, width: 1000, height: 800}},
+                proj[2],
+            ],
+        });
+        eq('other layouts kept', Object.keys(out.layouts), [...Object.keys(CONFIG.layouts), 'ptyxis + Firefox']);
+        eq('rules kept', out.rules, CONFIG.rules);
+
+        const s1 = env.dbusCall('SaveLayout', 'Proj tweaked', false);
+        eq('summary', s1, `Layout "Proj tweaked": 3 windows. Old config saved as ${CONFIG_PATH}.2026-12-18T120000.bak.`);
+        eq('notice', env.notices.at(-1), ['Locus: layout saved', s1]);
+        check('new layout under Launch', env.ext._config.layouts.has('Proj tweaked'));
+        eq('running instance carries on', env.dbusCall('List').length, 1);
+        eq('no window moved', [t1.rect.x, t2.rect, ff.rect.x], [2560, {x: 4480, y: 100, width: 1000, height: 800}, 0]);
+
+        const s2 = env.dbusCall('SaveLayout', 'proj', false);
+        check('same-second save gets its own backup', s2.endsWith(`${CONFIG_PATH}.2026-12-18T120000-2.bak.`), s2);
+        eq('first backup kept', env.files[`${CONFIG_PATH}.2026-12-18T120000.bak`], before);
+        check('replacing said so', /^Layout "proj": 3 windows, replacing the old one\./.test(s2), s2);
+        eq('replaced layout keeps its own keys, gains none',
+            Object.keys(JSON.parse(env.files[CONFIG_PATH]).layouts.proj), ['items']);
+        const s3 = env.dbusCall('SaveLayout', 'proj', false);
+        check('unchanged: nothing written', /Nothing changed\.$/.test(s3), s3);
+        noLeaks('saveLayoutFromRunning', env);
+    },
+
+    async saveLayoutUnclaimed() {
+        let tb;
+        const env = await setup({beforeEnable: e => {
+            tb = new e.Win({cls: 'thunderbird'});
+        }});
+        env.appNames = {'org.gnome.gedit': 'Text Editor', other: 'Other'};
+        check('thunderbird is sticky', tb.sticky);
+        const gedit = new env.Win({cls: 'org.gnome.gedit'});
+        gedit.rect = {x: 2600, y: 100, width: 700, height: 500};
+        new env.Win({cls: 'weird-tool'});
+        const out = JSON.parse(env.dbusCall('SaveLayout', '  ', true));
+        eq('launched by app ID, matched exactly; sticky and window-backed left out', out.layouts['Other + Text Editor'].items, [
+            {app: 'other', match: '^other$', slot: {monitor: 'centre', x: 440, y: 268, width: 800, height: 600}},
+            {app: 'org.gnome.gedit', match: '^org\\.gnome\\.gedit$', slot: {monitor: 'centre', x: 40, y: 68, width: 700, height: 500}},
+        ]);
+        const sum = env.dbusCall('SaveLayout', '', false);
+        check('skipped window counted', /2 windows; 1 window skipped/.test(sum), sum);
+
+        gedit.full = true;
+        env.other.full = true;
+        throws('nothing to save', () => env.dbusCall('SaveLayout', 'x', false), /no windows on this workspace to save; 3 windows skipped/);
+        noLeaks('saveLayoutUnclaimed', env);
+    },
+
+    async saveLayoutDialog() {
+        const env = await setup();
+        env.appNames = {other: 'Other'};
+        const before = env.files[CONFIG_PATH];
+        env.menuActivate('Save this workspace as a layout…');
+        const d = env.dialogs.at(-1);
+        const entry = d.find(env.mocks.St.Entry);
+        const note = d.find(env.mocks.St.Label);
+        eq('dialog open', d.state, 'open');
+        eq('suggests the apps\' names', entry.get_text(), 'Other');
+        eq('suggestion selected, so typing replaces it', entry.clutter_text.selection, [0, -1]);
+        check('entry has the focus', d.focus === entry.clutter_text);
+        check('says what is saved', /1 window: Other\./.test(d.texts()[1]), d.texts()[1]);
+        entry.clutter_text.set_text('proj');
+        eq('warns before replacing', note.text, 'This replaces the layout "proj".');
+        entry.clutter_text.set_text('');
+        eq('no warning for a new name', note.text, '');
+        d.press('Cancel');
+        eq('cancel writes nothing', env.files[CONFIG_PATH], before);
+
+        env.menuActivate('Save this workspace as a layout…');
+        const d2 = env.dialogs.at(-1);
+        d2.find(env.mocks.St.Entry).clutter_text.set_text('  Mine ');
+        d2.find(env.mocks.St.Entry).clutter_text.emit('activate');
+        eq('Enter saves and closes', d2.state, 'closed');
+        check('saved under the typed name, trimmed', 'Mine' in JSON.parse(env.files[CONFIG_PATH]).layouts);
+
+        env.wm.list[1].activate(1);
+        env.menuActivate('Save this workspace as a layout…');
+        eq('empty workspace: no dialog', env.dialogs.length, 2);
+        eq('empty workspace: says so', env.notifications.at(-1)?.[0], 'Locus: nothing to save');
+
+        env.wm.list[0].activate(1);
+        env.menuActivate('Save this workspace as a layout…');
+        noLeaks('saveLayoutDialog', env);
+    },
+
+    async quickClose() {
+        const config = structuredClone(CONFIG);
+        Object.assign(config.layouts, {
+            quick: {quickClose: true, items: [{argv: ['q1'], match: '^q1$'}]},
+            quick2: {quickClose: true, confirmClose: false, items: [{argv: ['q2'], match: '^q2$'}]},
+            plain2: {confirmClose: false, items: [{argv: ['q3'], match: '^q3$'}]},
+        });
+        const env = await setup({config});
+        const line = prefix => {
+            env.Main.panel.statusArea['locus@gtnewton.github.io'].menu.open();
+            const l = env.menuText().find(x => x.startsWith(prefix));
+            env.Main.panel.statusArea['locus@gtnewton.github.io'].menu.close();
+            return l;
+        };
+        env.dbusCall('Launch', 'quick');
+        check('before its window: one Cancel item, no submenu', /^Cancel quick-1 · workspace \d · 0 windows · 1 expected$/.test(line('Cancel quick-1') ?? ''), line('Cancel quick-1'));
+        const w1 = openSettled(env, {cls: 'q1'});
+        const l1 = line('Close quick-1');
+        check('one Close item, confirming', /^Close quick-1 · workspace \d · 1 window…$/.test(l1 ?? ''), l1);
+        check('no submenu entries', !env.menuText().some(x => x.startsWith('  ')));
+        env.menuActivate(l1);
+        const d = env.dialogs.at(-1);
+        eq('confirmation shown', [d?.state, w1.deleted], ['open', 0]);
+        d.press('Close windows');
+        eq('closed after confirming', w1.deleted, 1);
+
+        env.dbusCall('Launch', 'quick2');
+        const w2 = openSettled(env, {cls: 'q2'});
+        const l2 = line('Close quick2-');
+        check('no ellipsis without confirmation', /^Close quick2-\d · workspace \d · 1 window$/.test(l2 ?? ''), l2);
+        const dialogs = env.dialogs.length;
+        env.menuActivate(l2);
+        eq('closed at once, no dialog', [w2.deleted, env.dialogs.length], [1, dialogs]);
+
+        env.dbusCall('Launch', 'plain2');
+        const w3 = openSettled(env, {cls: 'q3'});
+        const row = line('plain2-');
+        env.menuActivate(row, 'Close windows');
+        eq('submenu Close without confirmation acts at once', [w3.deleted, env.dialogs.length], [1, dialogs]);
+        noLeaks('quickClose', env);
     },
 };
 

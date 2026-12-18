@@ -86,6 +86,18 @@ busctl --user --json=short call org.gnome.Shell /io/github/gtnewton/Locus io.git
 
 Add `> preview.json` to save it, and `diff ~/.config/locus/config.json preview.json` to compare.
 
+## Saving a workspace as a layout
+
+**Save this workspace as a layout…** in the menu turns the windows on the workspace you're looking at into a layout you can launch later:
+
+- It asks for a name, suggesting the apps' names joined with `+` (for example "Firefox + Text Editor"). Press Enter to accept it, or type your own. If a layout already has that name, the dialog says so, and saving replaces it.
+- Windows on every workspace (sticky ones, such as Thunderbird in the example config), full-screen windows and dialogs are left out.
+- A window a running layout launched keeps that layout's item: its command, `match` and `title`, with the position brought up to date. To adjust a layout, launch it, move its windows, and save it under the same name.
+- Any other window becomes an item that launches its app by desktop file ID, matching that app's name exactly. Locus can tell which app a window belongs to, but not how it was started. A VS Code window becomes `"app": "code"`, which opens VS Code, not that project: edit in an `argv` (see [Layout items](#layout-items)) to get it back. An `app` item also starts Electron apps natively on Wayland unless their desktop file has been overridden, so they can jump: see the Electron limitation under [How claiming works](#how-claiming-works). Windows with no desktop file are skipped.
+- A new layout gets `"workspace": "new"`, `"activate": true`, `"quickClose": false` and `"confirmClose": true` written out, so you can see and change them. A replaced layout keeps its own settings and gets new items.
+
+It backs up and reloads the same way as [Saving window positions](#saving-window-positions). Over D-Bus, `SaveLayout '<name>' true` is a dry run that returns the new file; an empty name means the suggested one.
+
 ## config.json
 
 ```json
@@ -95,7 +107,7 @@ Add `> preview.json` to save it, and `diff ~/.config/locus/config.json preview.j
   "claimMs": 15000,
   "autostart": [ "<layout>", ... ],
   "rules":   [ { "match": "<regex>", "slots": [ <slot>, ... ] } ],
-  "layouts": { "<name>": { "workspace": "new", "activate": true, "items": [ <item>, ... ] } }
+  "layouts": { "<name>": { "workspace": "new", "activate": true, "quickClose": false, "confirmClose": true, "items": [ <item>, ... ] } }
 }
 ```
 
@@ -150,6 +162,8 @@ Layout-level keys:
   - `"current"`.
   - A workspace number counting from 1. If that workspace doesn't exist, a new one is used.
 - `activate`: switch to the layout's workspace when launching. Default `true`.
+- `quickClose`: `true` shows each running copy in the menu as a single **Close …** item instead of a submenu (which has Go to workspace and Release as well). Default `false`.
+- `confirmClose`: `false` closes without the confirmation that lists the windows, from the single item and from the submenu alike. Terminals in the layout end whatever is running in them, with no warning. Default `true`.
 
 ### How claiming works
 
@@ -203,8 +217,11 @@ The grid icon in the top bar opens a menu:
 - **Running:** one entry per instance, for example `example-1 · workspace 2 · 3 windows`. "N expected" means windows not yet claimed. Each entry opens a submenu:
   - **Go to workspace**
   - **Release (leave windows open)**
-  - **Close windows…** opens a confirmation that lists the windows, by title and app name. Only those windows are asked to close, even if the instance claims another while the confirmation is open. An instance with no windows yet shows **Cancel launch** instead, which acts at once.
+  - **Close windows…** opens a confirmation that lists the windows, by title and app name. Only those windows are asked to close, even if the instance claims another while the confirmation is open. An instance with no windows yet shows **Cancel launch** instead, which acts at once. With `"confirmClose": false` it reads **Close windows** and acts at once.
+
+  A layout with `"quickClose": true` has no submenu: its entry reads **Close example-1 · workspace 2 · 3 windows…** and closes in one click (with the confirmation unless `"confirmClose": false`).
 - **Save window positions as rules:** see [Saving window positions](#saving-window-positions).
+- **Save this workspace as a layout…:** see [Saving a workspace as a layout](#saving-a-workspace-as-a-layout).
 - **Edit config…:** opens `~/.config/locus/config.json`, first creating it from the built-in default if it doesn't exist. It never overwrites an existing file.
 - **Reload config**
 
@@ -226,6 +243,7 @@ gdbus call --session --dest org.gnome.Shell --object-path /io/github/gtnewton/Lo
 | `List` | Running instances as `(id, layout, workspace number or 0, windows, windows still expected)`. |
 | `Layouts` | Layout names in the config. |
 | `Capture <dry_run>` | `true`: returns the config that **Save window positions as rules** would write, and writes nothing. `false`: saves it, as the menu does, and returns the summary. For readable dry-run output, use the `busctl` command under [Saving window positions](#saving-window-positions). |
+| `SaveLayout <name> <dry_run>` | Saves the current workspace as a layout, as the menu does; an empty name means the apps' names. `true`: returns the new config and writes nothing. |
 | `Reload` | Re-reads `config.json` and applies the rules to open windows that no running layout has claimed. If the file is unreadable or invalid, the old config stays and the call fails. |
 
 `Close` and `Release` also accept a layout name when exactly one instance of that layout is running.
