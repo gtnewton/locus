@@ -1091,6 +1091,35 @@ const scenarios = {
         eq('submenu Close without confirmation acts at once', [w3.deleted, env.dialogs.length], [1, dialogs]);
         noLeaks('quickClose', env);
     },
+
+    async workspacesOnlyOnPrimary() {
+        let tb, right, pinned;
+        const env = await setup({beforeEnable: e => {
+            e.onlyPrimary = true;
+            tb = new e.Win({cls: 'thunderbird'});   // its rule makes it sticky, on the left (not primary)
+            right = new e.Win({cls: 'editor-x'});
+            right.rect = {x: 6500, y: 100, width: 1000, height: 700};
+            pinned = new e.Win({cls: 'pinned'});
+            pinned.rect = {x: 2600, y: 100, width: 500, height: 400};
+            pinned.stick();
+        }});
+        env.tick(5000);
+        check('a window on another monitor reads as on all workspaces', right.is_on_all_workspaces());
+
+        const out = JSON.parse(env.dbusCall('Capture', true));
+        const rule = m => out.rules.find(r => r.match === m);
+        eq('window on another monitor: no "sticky" written',
+            rule('^editor-x$')?.slots, [{monitor: 'right', x: 100, y: 100, width: 1000, height: 700}]);
+        eq('window the user stuck on the primary: "sticky" written',
+            rule('^pinned$')?.slots, [{monitor: 'centre', x: 40, y: 68, width: 500, height: 400, sticky: true}]);
+        eq('"sticky" in a slot on another monitor kept as written', rule('^thunderbird').slots, CONFIG.rules[0].slots);
+
+        env.appNames = {'editor-x': 'Editor'};
+        const layout = JSON.parse(env.dbusCall('SaveLayout', 'x', true)).layouts.x;
+        eq('save layout keeps the window on another monitor, leaves out the stuck ones (by the user or a rule)',
+            layout.items.map(i => i.match), ['^editor-x$', '^other$']);
+        noLeaks('workspacesOnlyOnPrimary', env);
+    },
 };
 
 const realConsole = {log: console.log, warn: console.warn, error: console.error};

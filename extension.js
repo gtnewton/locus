@@ -172,6 +172,20 @@ function unmaximize(win) {
         win.unmaximize();
 }
 
+// Whether is_on_all_workspaces() says anything about this window. With
+// GNOME's "workspaces on primary display only" (the default), every window on
+// another monitor is on all workspaces whether or not the user asked; the
+// shell's own window menu (windowMenu.js) draws the same line.
+function stickyKnown(win) {
+    return !Meta.prefs_get_workspaces_only_on_primary() || win.is_on_primary_monitor();
+}
+
+// On every workspace because the user put it there ("Always on Visible
+// Workspace", or a slot's "sticky"), not because of the monitor it is on.
+function isSticky(win) {
+    return stickyKnown(win) && win.is_on_all_workspaces();
+}
+
 // 1280 → 1280; "50%" of 2560 → 1280.
 function resolveLength(v, total) {
     if (typeof v === 'string' && v.trim().endsWith('%'))
@@ -599,8 +613,9 @@ export default class Locus extends Extension {
     // ---- saving a workspace as a layout --------------------------------
 
     // What a layout saved from the current workspace would hold: its
-    // ordinary windows, oldest first, as layout items. Windows on every
-    // workspace (sticky) belong to no one workspace and are left out, as
+    // ordinary windows, oldest first, as layout items. Windows put on every
+    // workspace, by the user (isSticky) or by a "sticky" slot, belong to no
+    // one workspace and are left out, as
     // are full-screen windows and ones waiting for a layout's title. A
     // window a layout claimed keeps its item (command, title pattern) with
     // its position brought up to date; any other is launched by its app.
@@ -611,7 +626,7 @@ export default class Locus extends Extension {
         let skipped = 0;
         const wins = global.workspace_manager.get_active_workspace().list_windows()
             .filter(w => w.get_window_type() === Meta.WindowType.NORMAL &&
-                w.get_wm_class() && !w.is_on_all_workspaces())
+                w.get_wm_class() && !isSticky(w) && !this._tracked.get(w)?.slot?.sticky)
             .sort((a, b) => a.get_stable_sequence() - b.get_stable_sequence());
         for (const win of wins) {
             const st = this._tracked.get(win);
@@ -737,10 +752,11 @@ export default class Locus extends Extension {
         entry.clutter_text.set_selection(0, -1);   // typing replaces the suggestion
     }
 
-    // The slot already says where this window is, sticky or not.
+    // The slot already says where this window is, sticky or not (when that
+    // can be told; see stickyKnown).
     _describes(win, slot) {
         return !!slot && typeof slot === 'object' && !Array.isArray(slot) &&
-            !!slot.sticky === win.is_on_all_workspaces() &&
+            (!stickyKnown(win) || !!slot.sticky === win.is_on_all_workspaces()) &&
             this._inPlace({win, slot});
     }
 
@@ -761,7 +777,7 @@ export default class Locus extends Extension {
             slot.width = Math.min(r.width, wa.width - x);
             slot.height = Math.min(r.height, wa.height - y);
         }
-        if (win.is_on_all_workspaces())
+        if (isSticky(win))
             slot.sticky = true;
         return slot;
     }

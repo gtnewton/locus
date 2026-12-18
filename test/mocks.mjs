@@ -18,7 +18,7 @@ export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_
     const windows = [];
     const launches = [];
     const logs = [];
-    const env = {files, launches, logs, windows, failCmd: null, dbus: null, opened: [], dirs: [], readOnly: false, stamp: '2026-12-18T120000'};
+    const env = {files, launches, logs, windows, failCmd: null, dbus: null, opened: [], dirs: [], readOnly: false, stamp: '2026-12-18T120000', onlyPrimary: false};
 
     const GLib = {
         PRIORITY_DEFAULT: 0,
@@ -301,8 +301,14 @@ export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_
             return this.sticky ? null : this.ws;
         }
 
+        // GNOME's "workspaces on primary display only" (env.onlyPrimary)
+        // puts every window on another monitor on all workspaces.
         is_on_all_workspaces() {
-            return this.sticky;
+            return this.sticky || (env.onlyPrimary && !this.is_on_primary_monitor());
+        }
+
+        is_on_primary_monitor() {
+            return this.get_monitor() === 0;
         }
 
         stick() {
@@ -393,6 +399,7 @@ export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_
         WindowType: {NORMAL: 0, DIALOG: 3},
         MaximizeFlags: {BOTH: 3},
         WindowClientType: {WAYLAND: 0, X11: 1},
+        prefs_get_workspaces_only_on_primary: () => env.onlyPrimary,
     };
 
     const Mtk = {
