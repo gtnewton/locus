@@ -988,7 +988,9 @@ const scenarios = {
     },
 
     async saveLayoutDialog() {
-        const env = await setup();
+        const config = structuredClone(CONFIG);
+        Object.assign(config.layouts.xml, {quickClose: true, confirmClose: false});
+        const env = await setup({config});
         env.appNames = {other: 'Other'};
         const before = env.files[CONFIG_PATH];
         env.menuActivate('Save this workspace as a layout…');
@@ -1004,19 +1006,43 @@ const scenarios = {
         eq('warns before replacing', note.text, 'This replaces the layout "proj".');
         entry.clutter_text.set_text('');
         eq('no warning for a new name', note.text, '');
+        const [quick, ask] = d.findAll(env.mocks.CheckBox.CheckBox);
+        eq('checkboxes', [quick?.label, ask?.label], ['One-click Close in the menu', 'Ask before closing']);
+        eq('a new name starts with the defaults', [quick.checked, ask.checked], [false, true]);
+        entry.clutter_text.set_text('xml');
+        eq('an existing layout\'s name shows its settings', [quick.checked, ask.checked], [true, false]);
+        ask.checked = true;
+        entry.clutter_text.set_text('xml ');
+        eq('typing on in the same name keeps what was ticked', [quick.checked, ask.checked], [true, true]);
+        entry.clutter_text.set_text('Brand new');
+        eq('a new name keeps the boxes as they are', [quick.checked, ask.checked], [true, true]);
         d.press('Cancel');
         eq('cancel writes nothing', env.files[CONFIG_PATH], before);
 
         env.menuActivate('Save this workspace as a layout…');
         const d2 = env.dialogs.at(-1);
         d2.find(env.mocks.St.Entry).clutter_text.set_text('  Mine ');
+        const [q2, a2] = d2.findAll(env.mocks.CheckBox.CheckBox);
+        q2.checked = true;
+        a2.checked = false;
         d2.find(env.mocks.St.Entry).clutter_text.emit('activate');
         eq('Enter saves and closes', d2.state, 'closed');
-        check('saved under the typed name, trimmed', 'Mine' in JSON.parse(env.files[CONFIG_PATH]).layouts);
+        const mine = JSON.parse(env.files[CONFIG_PATH]).layouts.Mine;
+        check('saved under the typed name, trimmed', !!mine);
+        eq('checkboxes written, before the items', Object.keys(mine), ['workspace', 'activate', 'quickClose', 'confirmClose', 'items']);
+        eq('checkbox values written', [mine.quickClose, mine.confirmClose], [true, false]);
+        check('takes effect at once', env.ext._config.layouts.get('Mine').quickClose === true);
+
+        env.menuActivate('Save this workspace as a layout…');
+        const d3 = env.dialogs.at(-1);
+        d3.find(env.mocks.St.Entry).clutter_text.set_text('proj');
+        d3.press('Save');
+        eq('replacing a layout: its keys kept, the boxes\' settings added before its items',
+            Object.keys(JSON.parse(env.files[CONFIG_PATH]).layouts.proj), ['quickClose', 'confirmClose', 'items']);
 
         env.wm.list[1].activate(1);
         env.menuActivate('Save this workspace as a layout…');
-        eq('empty workspace: no dialog', env.dialogs.length, 2);
+        eq('empty workspace: no dialog', env.dialogs.length, 3);
         eq('empty workspace: says so', env.notifications.at(-1)?.[0], 'Locus: nothing to save');
 
         env.wm.list[0].activate(1);

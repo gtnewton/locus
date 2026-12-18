@@ -91,10 +91,11 @@ Add `> preview.json` to save it, and `diff ~/.config/locus/config.json preview.j
 **Save this workspace as a layout…** in the menu turns the windows on the workspace you're looking at into a layout you can launch later:
 
 - It asks for a name, suggesting the apps' names joined with `+` (for example "Firefox + Text Editor"). Press Enter to accept it, or type your own. If a layout already has that name, the dialog says so, and saving replaces it.
+- Two checkboxes set how the layout closes from the menu: **One-click Close in the menu** (`quickClose`) and **Ask before closing** (`confirmClose`, ticked by default). Typing the name of an existing layout shows its current settings.
 - Windows on every workspace (sticky ones, such as Thunderbird in the example config), full-screen windows and dialogs are left out.
 - A window a running layout launched keeps that layout's item: its command, `match` and `title`, with the position brought up to date. To adjust a layout, launch it, move its windows, and save it under the same name.
 - Any other window becomes an item that launches its app by desktop file ID, matching that app's name exactly. Locus can tell which app a window belongs to, but not how it was started. A VS Code window becomes `"app": "code"`, which opens VS Code, not that project: edit in an `argv` (see [Layout items](#layout-items)) to get it back. An `app` item also starts Electron apps natively on Wayland unless their desktop file has been overridden, so they can jump: see the Electron limitation under [How claiming works](#how-claiming-works). Windows with no desktop file are skipped.
-- A new layout gets `"workspace": "new"`, `"activate": true`, `"quickClose": false` and `"confirmClose": true` written out, so you can see and change them. A replaced layout keeps its own settings and gets new items.
+- A new layout gets `"workspace": "new"` and `"activate": true` written out, with `quickClose` and `confirmClose` from the checkboxes, so you can see and change them in the file. A replaced layout keeps its own settings, takes the checkboxes' values, and gets new items. It's saved in `~/.config/locus/config.json` under `"layouts"`.
 
 It backs up and reloads the same way as [Saving window positions](#saving-window-positions). Over D-Bus, `SaveLayout '<name>' true` is a dry run that returns the new file; an empty name means the suggested one.
 

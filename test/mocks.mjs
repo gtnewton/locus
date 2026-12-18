@@ -385,6 +385,9 @@ export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_
         },
     };
 
+    const GioUnix = {DesktopAppInfo: Gio.DesktopAppInfo};
+    delete Gio.DesktopAppInfo;   // as if moved, so a use of the old name fails
+
     const Meta = {
         Window: Win,
         WindowType: {NORMAL: 0, DIALOG: 3},
@@ -537,6 +540,19 @@ export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_
                 this.focus = actor;
             }
 
+            // Every descendant of the content of this class, in order.
+            findAll(cls) {
+                const out = [];
+                const walk = a => {
+                    if (a instanceof cls)
+                        out.push(a);
+                    for (const c of a.children ?? [])
+                        walk(c);
+                };
+                walk(this.contentLayout);
+                return out;
+            }
+
             // The first descendant of the content of this class.
             find(cls) {
                 const walk = a => {
@@ -594,6 +610,14 @@ export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_
             }
         },
         ListSectionItem: class extends Actor {},
+    };
+
+    const CheckBox = {
+        CheckBox: class extends Actor {
+            constructor(label = '') {
+                super({label, checked: false});
+            }
+        },
     };
 
     const sessionMode = new Emitter();
@@ -707,7 +731,7 @@ export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_
     };
     const Clutter = {KEY_Escape: 0xff1b};
 
-    env.mocks = {GLib, Gio, Meta, Mtk, Shell, St, Clutter, Extension, Main, PanelMenu, PopupMenu, ModalDialog, Dialog};
+    env.mocks = {GLib, Gio, GioUnix, Meta, Mtk, Shell, St, Clutter, Extension, Main, PanelMenu, PopupMenu, ModalDialog, Dialog, CheckBox};
     env.captureConsole = {
         log: m => logs.push(['log', m]),
         warn: m => logs.push(['warn', m]),

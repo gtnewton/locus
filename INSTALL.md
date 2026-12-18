@@ -75,8 +75,11 @@ Click the grid icon.
   Your config is backed up first, to `~/.config/locus/config.json.<date>.bak`.
 - **Save this workspace as a layout…:** turns the windows on the workspace
   you're looking at into a layout under **Launch**, named after its apps
-  unless you type a name. `REFERENCE.md` explains what it can and can't
-  work out on its own (for example, which project a VS Code window had open).
+  unless you type a name. Tick **One-click Close in the menu** for a single
+  Close item once it's running, and untick **Ask before closing** to skip the
+  confirmation. It's saved in `~/.config/locus/config.json`. `REFERENCE.md`
+  explains what it can and can't work out on its own (for example, which
+  project a VS Code window had open).
 - **Edit config…:** opens `~/.config/locus/config.json` to change rules and
   layouts by hand (creating it from the examples the first time). Save it,
   then choose **Reload config**. `REFERENCE.md` describes the format.

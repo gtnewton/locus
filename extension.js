@@ -59,11 +59,15 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+// GioUnix, not Gio: GLib 2.86 (GNOME 49) warns on Gio.DesktopAppInfo; GioUnix
+// has it from GLib 2.80 (GNOME 46).
+import GioUnix from 'gi://GioUnix';
 import Meta from 'gi://Meta';
 import Mtk from 'gi://Mtk';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as CheckBox from 'resource:///org/gnome/shell/ui/checkBox.js';
 import * as Dialog from 'resource:///org/gnome/shell/ui/dialog.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
@@ -633,9 +637,10 @@ export default class Locus extends Extension {
     // Save the current workspace's windows as the layout called name, or by
     // its apps' names if name is empty. A layout of that name is replaced,
     // keeping its own settings (workspace, activate, …); a new one gets the
-    // defaults written out, so they can be found and changed.
+    // defaults written out, so they can be found and changed. close: the
+    // dialog's checkboxes, {quickClose, confirmClose}, which win over both.
     // dryRun: return the new file's text and write nothing.
-    _saveLayout(name = '', dryRun = false) {
+    _saveLayout(name = '', dryRun = false, close = {}) {
         const {items, names, skipped} = this._layoutCandidates();
         const skipNote = skipped ? `; ${plural(skipped, 'window')} skipped ` +
             '(full screen, or no app to launch it with)' : '';
@@ -651,9 +656,9 @@ export default class Locus extends Extension {
         raw.layouts ??= {};
         const old = raw.layouts[name];
         const keep = old && typeof old === 'object' && !Array.isArray(old) ? old : null;
-        const layout = keep
-            ? {...keep, items}
-            : {workspace: 'new', activate: true, quickClose: false, confirmClose: true, items};
+        const {items: _old, ...settings} = keep ??
+            {workspace: 'new', activate: true, quickClose: false, confirmClose: true};
+        const layout = {...settings, ...close, items};
         const text = `${formatJson({...raw, layouts: {...raw.layouts, [name]: layout}})}\n`;
         if (dryRun)
             return text;
@@ -688,16 +693,32 @@ export default class Locus extends Extension {
         content.add_child(entry);
         const note = new St.Label({text: ''});
         content.add_child(note);
+        const quick = new CheckBox.CheckBox('One-click Close in the menu');
+        const ask = new CheckBox.CheckBox('Ask before closing');
+        quick.checked = false;
+        ask.checked = true;
+        content.add_child(quick);
+        content.add_child(ask);
+        // Typing the name of an existing layout shows its settings; a new
+        // name keeps whatever the boxes say.
+        let shown = null;
         const update = () => {
             const n = entry.get_text().trim() || suggested;
-            note.text = this._config.layouts.has(n) ? `This replaces the layout "${n}".` : '';
+            const old = this._config.layouts.get(n);
+            note.text = old ? `This replaces the layout "${n}".` : '';
+            if (old && shown !== n) {
+                quick.checked = old.quickClose;
+                ask.checked = old.confirmClose;
+            }
+            shown = old ? n : null;
         };
         entry.clutter_text.connect('text-changed', update);
         update();
         const save = () => {
             const n = entry.get_text();
             dialog.close(global.display.get_current_time_roundtrip());
-            this._menuAction('Locus: cannot save the layout', () => this._saveLayout(n));
+            const close = {quickClose: quick.checked, confirmClose: ask.checked};
+            this._menuAction('Locus: cannot save the layout', () => this._saveLayout(n, false, close));
         };
         entry.clutter_text.connect('activate', save);
         dialog.addButton({
@@ -863,7 +884,7 @@ export default class Locus extends Extension {
         const ctx = global.create_app_launch_context(time, ws.index());
         let info;
         if (item.app) {
-            info = Gio.DesktopAppInfo.new(item.app);
+            info = GioUnix.DesktopAppInfo.new(item.app);
             if (!info)
                 throw new Error(`no application ${item.app}`);
         } else {
