@@ -169,9 +169,12 @@ export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_
     wm.active = wm.list[0];
     env.wm = wm;
 
+    let nextSeq = 1;
     class Win extends Emitter {
-        constructor({cls = '', title = '', type = 0, ws = wm.active, actor = true} = {}) {
+        constructor({cls = '', title = '', type = 0, ws = wm.active, actor = true, client = 0} = {}) {
             super();
+            this.seq = nextSeq++;
+            this.client = client;   // Meta.WindowClientType: 0 Wayland, 1 X11
             this.cls = cls;
             this.title = title;
             this.type = type;
@@ -211,6 +214,14 @@ export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_
 
         get_window_type() {
             return this.type;
+        }
+
+        get_stable_sequence() {
+            return this.seq;
+        }
+
+        get_client_type() {
+            return this.client;
         }
 
         get_compositor_private() {
@@ -317,6 +328,9 @@ export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_
         get_monitor_index_for_rect: r => Math.max(0, MONITORS.findIndex(m =>
             r.x >= m.x && r.x < m.x + m.width && r.y >= m.y && r.y < m.y + m.height)),
         get_current_time_roundtrip: () => 1000 + now,
+        // Mutter's order is not creation order; reverse it so that code
+        // relying on it gets caught.
+        list_all_windows: () => windows.filter(w => !w.gone).reverse(),
     });
 
     // A window opening: what Mutter does on window-created.
@@ -374,6 +388,7 @@ export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_
         Window: Win,
         WindowType: {NORMAL: 0, DIALOG: 3},
         MaximizeFlags: {BOTH: 3},
+        WindowClientType: {WAYLAND: 0, X11: 1},
     };
 
     const Mtk = {
@@ -566,6 +581,7 @@ export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_
     const layoutManager = new Emitter();
     layoutManager._startingUp = false;
     env.notifications = [];
+    env.notices = [];   // Main.notify, as opposed to notifyError
     const Main = {
         panel: {
             statusArea: {},
@@ -580,6 +596,7 @@ export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_
         sessionMode,
         layoutManager,
         notifyError: (title, body) => env.notifications.push([title, body]),
+        notify: (title, body) => env.notices.push([title, body]),
     };
     env.Main = Main;
     env.setLocked = locked => {

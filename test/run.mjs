@@ -643,6 +643,134 @@ const scenarios = {
         noLeaks('autostartNotAnArray', env);
     },
 
+    // Locus switched on with windows already open.
+    async sweepOnFirstEnable() {
+        let tb, ff1, ff2, stray, dlg;
+        const env = await setup({beforeEnable: e => {
+            ff1 = new e.Win({cls: 'firefox'});
+            tb = new e.Win({cls: 'thunderbird'});
+            stray = new e.Win({cls: 'gedit'});
+            dlg = new e.Win({cls: 'firefox', type: 3});
+            ff2 = new e.Win({cls: 'firefox'});
+        }});
+        eq('thunderbird placed at once', tb.rect, {x: 725, y: 360, width: 1765, height: 1440});
+        check('thunderbird made sticky', tb.sticky);
+        eq('older firefox takes slot 0', ff1.rect, {x: 6400, y: 0, width: 1920, height: 1080});
+        eq('newer firefox takes slot 1', ff2.rect, {x: 7040, y: 360, width: 1920, height: 1080});
+        eq('unmatched window untouched', stray.rect, {x: 3000, y: 300, width: 800, height: 600});
+        eq('unmatched window not tracked', stray.handlerCount(), 0);
+        eq('dialog untouched', dlg.rect, {x: 3000, y: 300, width: 800, height: 600});
+        check('summary logged', env.logs.some(([, m]) => /rules applied to 3 open windows/.test(m)));
+        check('no "no rule" lines from the sweep', !env.logs.some(([, m]) => /no rule/.test(m)));
+        check('marked as already open', env.logs.some(([, m]) => /thunderbird: rule .* slot 0 \(already open\)/.test(m)));
+        env.tick(4000);
+        check('settled after the guard', env.logs.some(([, m]) => /thunderbird "": settled at 725,360/.test(m)));
+
+        // The shell re-enables Locus when an earlier extension is toggled:
+        // that must not drag windows back.
+        tb.move_frame(false, 0, 360);
+        env.ext.disable();
+        env.ext.enable();
+        env.tick(5000);
+        eq('re-enable leaves a moved window alone', tb.rect.x, 0);
+        const ff3 = openSettled(env, {cls: 'firefox'});
+        eq('new windows still placed after re-enable', ff3.rect, {x: 6400, y: 0, width: 1920, height: 1080});
+        noLeaks('sweepOnFirstEnable', env);
+    },
+
+    async reloadAppliesRules() {
+        const env = await setup();
+        const ff = openSettled(env, {cls: 'firefox'});
+        env.tick(4000);
+        env.global.display.emit('grab-op-begin', ff);
+        ff.move_frame(false, 100, 400);   // the user moves it by hand
+        const stray = openSettled(env, {cls: 'gedit'});
+
+        // A running layout's windows, and one launch still waiting.
+        env.dbusCall('Launch', 'proj');
+        const t1 = openSettled(env, {cls: 'org.gnome.Ptyxis'});
+        const t2 = openSettled(env, {cls: 'org.gnome.Ptyxis'});
+        const fl = openSettled(env, {cls: 'firefox'});
+        env.tick(4000);
+        const claimed = [t1, t2, fl].map(w => ({...w.rect}));
+        env.dbusCall('Launch', 'nowin');
+        const ghost = new env.Win({cls: 'ghost'});   // opened while Locus wasn't looking
+
+        const cfg = structuredClone(CONFIG);
+        cfg.rules[2].slots[0] = {monitor: 'right', x: 100, width: 1000, height: 800};
+        cfg.rules.push({match: '^gedit$', slots: [{monitor: 'centre', width: 1000, height: 700}]});
+        env.files[CONFIG_PATH] = JSON.stringify(cfg);
+        env.dbusCall('Reload');
+
+        eq('moved rule window goes to its new slot', ff.rect, {x: 6500, y: 0, width: 1000, height: 800});
+        eq('window under a new rule placed', stray.rect, {x: 2560, y: 32, width: 1000, height: 700});
+        eq('claimed windows not moved', [t1, t2, fl].map(w => w.rect), claimed);
+        const proj = env.dbusCall('List').find(r => r[1] === 'proj');
+        eq('instance keeps its 3 windows', proj[3], 3);
+        const nowin = env.dbusCall('List').find(r => r[1] === 'nowin');
+        eq('open window does not claim a pending launch', [nowin[3], nowin[4]], [0, 1]);
+        eq('and is not tracked', ghost.handlerCount(), 0);
+
+        // Slots were rebuilt from the open windows: a new firefox gets the
+        // one slot left, not the one ff holds.
+        const ff2 = openSettled(env, {cls: 'firefox'});
+        eq('next firefox takes the free slot', ff2.rect, {x: 7040, y: 360, width: 1920, height: 1080});
+        noLeaks('reloadAppliesRules', env);
+    },
+
+    async quirkWarning() {
+        const config = {
+            ...CONFIG,
+            rules: [{match: '^(code|com\\.microsoft\\.VSCode)$',
+                slots: [{monitor: 'centre', width: '50%'}, {monitor: 'centre', x: '50%', width: '50%'}]}],
+            layouts: {ed: {workspace: 'current', items: [
+                {argv: ['code', '--new-window'], match: '^com\\.microsoft\\.VSCode$', slot: {monitor: 'left'}}]}},
+        };
+        const env = await setup({config});
+        const warns = () => env.logs.filter(([l, m]) => l === 'warn' && /VS Code is running natively on Wayland/.test(m));
+
+        const x11 = openSettled(env, {cls: 'code', client: 1});
+        eq('X11 VS Code: no warning', warns().length, 0);
+        eq('X11 VS Code: no notification', env.notices.length, 0);
+        env.tick(4000);
+        x11.unmanage();
+
+        openSettled(env, {cls: 'code'});
+        eq('Wayland VS Code: warned', warns().length, 1);
+        eq('Wayland VS Code: one notification', env.notices.length, 1);
+        check('notification names the fix', /--ozone-platform=x11/.test(env.notices[0]?.[1] ?? ''),
+            JSON.stringify(env.notices[0]));
+        const w2 = openSettled(env, {cls: 'code'});
+        eq('second window: warned again in the log', warns().length, 2);
+        eq('second window: no second notification', env.notices.length, 1);
+        check('still placed', w2.rect.x === 2560 + 1920, JSON.stringify(w2.rect));
+
+        env.ext.disable();
+        env.ext.enable();
+        env.dbusCall('Launch', 'ed');
+        openSettled(env, {cls: 'com.microsoft.VSCode', title: 'x'});
+        eq('claimed window: warned in the log', warns().length, 3);
+        eq('once per login, across disable/enable', env.notices.length, 1);
+
+        openSettled(env, {cls: 'codium'});
+        eq('unlisted app: nothing', warns().length, 3);
+        env.tick(5000);
+        noLeaks('quirkWarning', env);
+    },
+
+    async quirkNotifyFails() {
+        const config = {...CONFIG, rules: [{match: '^code$', slots: [{monitor: 'centre'}]}]};
+        const env = await setup({config});
+        env.Main.notify = () => {
+            throw new Error('no message tray');
+        };
+        const w = openSettled(env, {cls: 'code'});
+        check('error logged', env.logs.some(([l, m]) => l === 'error' && /cannot show a notification: no message tray/.test(m)));
+        eq('window still placed', w.rect, {x: 2560, y: 32, width: 3840, height: 2128});
+        env.tick(5000);
+        noLeaks('quirkNotifyFails', env);
+    },
+
     async dialogsIgnored() {
         const env = await setup();
         env.dbusCall('Launch', 'proj');

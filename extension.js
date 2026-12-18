@@ -11,7 +11,11 @@
 // the first time. README.md documents the format and the commands.
 //
 // Passive rules ("rules"): a new window whose app name (WM_CLASS / app_id)
-// matches a rule takes that rule's next free slot.
+// matches a rule takes that rule's next free slot. Reload, and the first
+// enable of a login, also run the rules over the windows already open.
+//
+// Known-quirky apps (WAYLAND_QUIRKS): placing one that runs natively on
+// Wayland logs a warning and notifies once per login, naming the fix.
 //
 // Layouts ("layouts"): Launch(name) starts each item's app on one workspace
 // and expects a matching window back within claimMs. The next matching window
@@ -70,6 +74,27 @@ const TOLERANCE = 2;              // px slack when comparing geometry
 // enable(): autostart runs once per login, not again when the extension is
 // switched off and on.
 let autostartDone = false;
+
+// Also once per login. The shell disables and re-enables Locus whenever an
+// extension enabled before it is switched off (extensionSystem.js,
+// _callExtensionDisable), so applying the rules on every enable would
+// rearrange windows each time some other extension was toggled.
+let openWindowsSwept = false;
+
+// Apps known not to stay where they are put when they run natively on
+// Wayland. Placing one that is a Wayland client logs a warning each time and
+// shows a notification once per app per login. Add an app only after it has
+// been seen to misbehave.
+const WAYLAND_QUIRKS = [
+    {
+        re: /^(code|com\.microsoft\.VSCode)$/i,
+        app: 'VS Code',
+        problem: 'its windows jump to another position when clicked',
+        fix: 'Quit every VS Code window, then start it with --ozone-platform=x11 ' +
+             '(README, Known limitations).',
+    },
+];
+const quirksWarned = new Set();   // app names already notified this login
 
 const DBUS_PATH = '/io/github/gtnewton/Locus';
 const DBUS_IFACE = `
@@ -258,6 +283,14 @@ export default class Locus extends Extension {
         this._sessionId = Main.sessionMode.connect('updated', () => this._syncLocked());
         this._syncLocked();
 
+        // Locus switched on by hand, or the first enable after install: the
+        // windows already open would otherwise wait until they are reopened.
+        // At login there are none yet, so this does nothing then.
+        if (!openWindowsSwept) {
+            openWindowsSwept = true;
+            this._applyRulesToOpenWindows();
+        }
+
         // At login the extension is enabled before the shell has finished
         // starting up; launching then can race the startup animation.
         this._startupId = 0;
@@ -392,18 +425,38 @@ export default class Locus extends Extension {
         }
     }
 
-    // Layouts take effect at the next Launch. Passive slot bookkeeping starts
-    // afresh, as it does on disable/enable; running instances carry on.
+    // Layouts take effect at the next Launch; running instances carry on.
+    // The new rules apply at once to every open window that no running
+    // layout has claimed, including windows the user has since moved by hand.
     _reload() {
         const config = this._loadConfig();   // on failure, keep the old config
-        for (const st of this._tracked.values()) {
+        for (const st of [...this._tracked.values()]) {
             if (st.state === 'rule')
-                st.ruleIdx = st.slotIdx = -1;
+                this._drop(st);
         }
         this._config = config;
         this._slots = config.rules.map(r => new Array(r.slots.length).fill(null));
         this._log(`reloaded ${config.source} config: ` +
             `${config.rules.length} rule(s), ${config.layouts.size} layout(s)`);
+        this._applyRulesToOpenWindows();
+    }
+
+    // Run the passive rules over windows Locus isn't tracking: ones it
+    // dropped (no rule matched, released, or a rule window on Reload) and
+    // ones opened before it was enabled. Claimed windows, and windows
+    // waiting for a layout's title, are tracked, so they are left alone.
+    // Oldest first, so slots fill in the order the windows were opened.
+    _applyRulesToOpenWindows() {
+        const wins = global.display.list_all_windows()
+            .filter(w => !this._tracked.has(w))
+            .sort((a, b) => a.get_stable_sequence() - b.get_stable_sequence());
+        let placed = 0;
+        for (const win of wins) {
+            if (this._track(win, true)?.state === 'rule')
+                placed++;
+        }
+        if (placed > 0)
+            this._log(`rules applied to ${plural(placed, 'open window')}`);
     }
 
     _log(msg) {
@@ -792,11 +845,18 @@ export default class Locus extends Extension {
     // ---- window lifecycle ----------------------------------------------
 
     _onWindowCreated(win) {
+        this._track(win, false);
+    }
+
+    // existing: the window was already open (see _applyRulesToOpenWindows).
+    // Returns the window state, or null for a window Locus never handles.
+    _track(win, existing) {
         if (win.get_window_type() !== Meta.WindowType.NORMAL)
-            return;
+            return null;
 
         const st = {
             win,
+            existing,
             winIds: [],     // live until the window goes away
             guardIds: [],   // live only while guarding
             titleId: 0,     // live only while waiting for a title
@@ -823,6 +883,7 @@ export default class Locus extends Extension {
                 this._consider(st);
         }));
         this._consider(st);
+        return st;
     }
 
     _consider(st) {
@@ -830,10 +891,11 @@ export default class Locus extends Extension {
         if (!cls)
             return;   // notify::wm-class brings it back here
 
-        // Layout expectations first, oldest first.
+        // Layout expectations first, oldest first. A window that was already
+        // open can't be the one a launch is waiting for.
         const title = st.win.get_title() ?? '';
         let titleWait = false;
-        for (const exp of this._expectations) {
+        for (const exp of st.existing ? [] : this._expectations) {
             if (!exp.item.re.test(cls))
                 continue;
             if (exp.item.titleRe && !exp.item.titleRe.test(title)) {
@@ -875,11 +937,16 @@ export default class Locus extends Extension {
             st.ruleIdx = i;
             st.slotIdx = free;
             st.slot = rules[i].slots[free];
-            this._log(`${cls}: rule "${rules[i].match}" slot ${free}`);
-            this._waitForFirstFrame(st);
+            this._log(`${cls}: rule "${rules[i].match}" slot ${free}` +
+                (st.existing ? ' (already open)' : ''));
+            if (st.existing)
+                this._startGuard(st);   // its first frame is long past
+            else
+                this._waitForFirstFrame(st);
             return;
         }
-        this._log(`${cls}: no rule`);
+        if (!st.existing)   // a sweep would log every window on the desktop
+            this._log(`${cls}: no rule`);
         this._drop(st);
     }
 
@@ -929,6 +996,7 @@ export default class Locus extends Extension {
             this._toWorkspace(st);
         if (st.slot.sticky && !st.win.is_on_all_workspaces())
             st.win.stick();
+        this._warnIfQuirky(st);
 
         st.guarding = true;
         const check = () => this._queueCheck(st);
@@ -938,6 +1006,24 @@ export default class Locus extends Extension {
         this._apply(st);
 
         this._armGuardTimer(st);
+    }
+
+    // A known-quirky app placed while running natively on Wayland: Locus
+    // will put it in its slot, but it won't stay there, so say why.
+    _warnIfQuirky(st) {
+        const q = WAYLAND_QUIRKS.find(x => x.re.test(st.win.get_wm_class() ?? ''));
+        if (!q || st.win.get_client_type() !== Meta.WindowClientType.WAYLAND)
+            return;
+        const why = `${q.app} is running natively on Wayland, so ${q.problem}.`;
+        console.warn(`${TAG} ${this._name(st)}: ${why} ${q.fix}`);
+        if (quirksWarned.has(q.app))
+            return;
+        quirksWarned.add(q.app);
+        try {
+            Main.notify(`Locus: ${q.app} won't stay in place`, `${why} ${q.fix}`);
+        } catch (e) {
+            console.error(`${TAG} cannot show a notification: ${e.message}`);
+        }
     }
 
     _armGuardTimer(st) {

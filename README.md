@@ -42,7 +42,7 @@ A `config.json` that exists but can't be read or parsed is an error: Locus logs 
 
 ## Reloading
 
-After a **config change**, choose **Reload config** in the menu, or over D-Bus. Running instances carry on:
+After a **config change**, choose **Reload config** in the menu, or over D-Bus. Running instances carry on. The rules apply straight away to every open window that no running layout has claimed, including windows you have since moved by hand:
 
 ```
 gdbus call --session --dest org.gnome.Shell --object-path /io/github/gtnewton/Locus --method io.github.gtnewton.Locus.Reload
@@ -90,6 +90,7 @@ The output goes to the journal: `journalctl -o cat -b /usr/bin/gnome-shell | tai
 - The first rule that matches wins, and each new window takes that rule's next free slot.
 - If every slot is taken, the window is left alone.
 - A slot frees when its window closes.
+- Windows that are already open get the rules too, oldest window first, in two cases: on **Reload config**, and when Locus is first switched on in a login (for example just after you install it). Other times Locus is switched off and on don't move anything. GNOME does that to Locus whenever you switch off an extension that was enabled before it.
 
 ### Layout items
 
@@ -133,7 +134,18 @@ Layout-level keys:
 - Electron and Chromium apps running natively on Wayland (VS Code, Chrome and other Electron apps) can be thrown off their place the first time focus changes after placement. Seen 2026-12-15 with VS Code on GNOME Shell 46 (Mutter 46.2): one click moved both VS Code windows off the centre monitor, one to each side monitor.
   - Cause: when focus changes, Mutter sends the app a new configure that still carries the last position requested for the window. The app redraws (and resizes itself by a pixel), and Mutter then moves the window. No extension is involved, and Locus can't reliably put the window back.
   - Fix: launch the app under XWayland with `--ozone-platform=x11` in `argv`. Under X11, VS Code also commits exactly the slot size, without the extra pixel.
-  - VS Code (like Chrome) is single-instance, so the flag only takes effect when the command starts the first instance. If the app is already running on Wayland, opened from the dock or a terminal, its windows will still jump. To fix that as well, add the flag to the app's desktop file. Copy it to `~/.local/share/applications/` and edit its `Exec=` lines.
+  - VS Code (like Chrome) is single-instance, so the flag only takes effect when the command starts the first instance. If the app is already running on Wayland, for example opened from Files or the dock, its windows will still jump. To fix that as well, add the flag to the app's desktop file, so that every way of starting it uses XWayland:
+
+    ```bash
+    mkdir -p ~/.local/share/applications
+    for f in com.microsoft.VSCode.desktop com.microsoft.VSCode.UrlHandler.desktop; do
+      sed 's|^Exec=/usr/share/code/code |Exec=/usr/share/code/code --ozone-platform=x11 |' \
+        "/usr/share/applications/$f" > "$HOME/.local/share/applications/$f"
+    done
+    ```
+
+    These are the file names in Microsoft's `.deb` package (checked on Ubuntu 24.04). Other packages may name theirs differently: look in `/usr/share/applications/`. Quit every VS Code window for it to take effect. A plain `code` typed in a terminal doesn't read desktop files: use `alias code='code --ozone-platform=x11'` for that.
+  - Locus warns you when this is happening. When it places a VS Code window that is running natively on Wayland, it logs a warning each time and shows one notification per login naming the fix. The list of apps it knows about is `WAYLAND_QUIRKS` at the top of `extension.js`. An app is added only once it has been seen to misbehave, so Chrome and other Electron apps aren't on it yet.
 - Layouts that launch onto `"new"` start one at a time. Each waits until the previous one has a window on its workspace, or until that layout's `claimMs` runs out. This stops two layouts taking the same empty workspace, and stops GNOME removing a reserved workspace while it is still empty.
 - Instances live in the shell's memory. Disabling the extension, or logging out, forgets them. The windows stay where they are. Locking the screen doesn't: Locus stays enabled while the screen is locked (the `unlock-dialog` session mode in `metadata.json`).
 
@@ -174,7 +186,7 @@ gdbus call --session --dest org.gnome.Shell --object-path /io/github/gtnewton/Lo
 | `Release <instance>` | Stops managing the instance's windows and leaves them open. |
 | `List` | Running instances as `(id, layout, workspace number or 0, windows, windows still expected)`. |
 | `Layouts` | Layout names in the config. |
-| `Reload` | Re-reads `config.json`. If the file is unreadable or invalid, the old config stays and the call fails. |
+| `Reload` | Re-reads `config.json` and applies the rules to open windows that no running layout has claimed. If the file is unreadable or invalid, the old config stays and the call fails. |
 
 `Close` and `Release` also accept a layout name when exactly one instance of that layout is running.
 
@@ -203,7 +215,7 @@ If an app moves its window just as the guard runs out (VS Code does this when it
 node test/run.mjs
 ```
 
-These run `extension.js` against the mocks in `test/mocks.mjs`, with a fake clock and a three-monitor layout in Mutter's out-of-order numbering (plus a single 1080p monitor for the built-in default). They check the built-in default and Edit config…, placement, claiming, title waits, the launch queue, Close, Release, Reload, both maximize APIs, the top-bar menu and the Close confirmation, autostart, and locking. They also check that `disable()` leaves no signal handlers, GLib sources, indicator or open dialog behind. They prove the logic, not that it runs in a real shell.
+These run `extension.js` against the mocks in `test/mocks.mjs`, with a fake clock and a three-monitor layout in Mutter's out-of-order numbering (plus a single 1080p monitor for the built-in default). They check the built-in default and Edit config…, placement, claiming, title waits, the launch queue, Close, Release, Reload, applying rules to windows already open, the known-quirky-app warning, both maximize APIs, the top-bar menu and the Close confirmation, autostart, and locking. They also check that `disable()` leaves no signal handlers, GLib sources, indicator or open dialog behind. They prove the logic, not that it runs in a real shell.
 
 ## Licence
 
