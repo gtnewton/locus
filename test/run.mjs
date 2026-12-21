@@ -305,6 +305,44 @@ const scenarios = {
         noLeaks('splashScreen', env);
     },
 
+    async newUsesEmptyWorkspaceInView() {
+        const env = await setup();
+        const ws3 = env.wm.append_new_workspace(false, 0);
+        new env.Win({cls: 'busy', ws: ws3});
+        const ws2 = env.wm.list[1];
+        ws2.activate(1);
+        env.dbusCall('Launch', 'proj');
+        check('the empty workspace in view, though not the last', env.wm.active === ws2);
+        eq('no workspace added', env.wm.list.length, 3);
+        eq('launch context workspace', env.launches.map(l => l.ctx.ws), [1, 1, 1]);
+        env.tick(15000);
+        noLeaks('newUsesEmptyWorkspaceInView', env);
+    },
+
+    async desktopIconsDontOccupy() {
+        const env = await setup();
+        // Desktop icons: one skip-taskbar window per monitor, on the workspace in view.
+        const ws2 = env.wm.list[1];
+        ws2.activate(1);
+        for (let i = 0; i < 3; i++)
+            new env.Win({cls: 'gjs', ws: ws2, skipTaskbar: true});
+        env.dbusCall('Launch', 'proj');
+        check('launched where the icons are', env.wm.active === ws2);
+        eq('no workspace added', env.wm.list.length, 2);
+        env.tick(15000);
+        noLeaks('desktopIconsDontOccupy', env);
+    },
+
+    async desktopIconsOnLastWorkspace() {
+        const env = await setup();
+        new env.Win({cls: 'gjs', ws: env.wm.list[1], skipTaskbar: true});
+        env.dbusCall('Launch', 'proj');
+        check('from a busy workspace, the empty last one is used', env.wm.active === env.wm.list[1]);
+        eq('and none added', env.wm.list.length, 2);
+        env.tick(15000);
+        noLeaks('desktopIconsOnLastWorkspace', env);
+    },
+
     async launchQueue() {
         const env = await setup();
         env.dbusCall('Launch', 'proj');

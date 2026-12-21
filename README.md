@@ -157,8 +157,8 @@ Each item launches one app and expects one window back.
 Layout-level keys:
 
 - `workspace`:
-  - `"new"` (the default): the empty last workspace, or a new one added at the end.
-  - `"current"`.
+  - `"new"` (the default): an empty workspace. That's the one you're looking at if it's empty, otherwise the empty last workspace, otherwise a new one added at the end. Windows kept out of the taskbar, such as the desktop-icons extension's, don't count.
+  - `"current"`: the workspace you're looking at, even if it has windows on it.
   - A workspace number counting from 1. If that workspace doesn't exist, a new one is used.
 - `activate`: switch to the layout's workspace when launching. Default `true`.
 - `quickClose`: `true` shows each running copy in the menu as a single **Close …** item instead of a submenu (which has Go to workspace and Release as well). Default `false`.

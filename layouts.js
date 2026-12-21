@@ -240,9 +240,8 @@ export class Layouts {
         info.launch_uris(item.uris, ctx);
     }
 
-    // "new": the last workspace if it is empty and nobody is waiting on it
-    // (with dynamic workspaces there is always an empty last one), else a new
-    // one at the end. A number past the last workspace also gets a new one.
+    // "new" (and a number past the last workspace): a free workspace, that is
+    // one that is empty and that no launch is waiting on.
     _pickWorkspace(spec, time) {
         const wm = global.workspace_manager;
         if (spec === 'current')
@@ -253,15 +252,21 @@ export class Layouts {
                 return wm.get_workspace_by_index(spec - 1);
             this._ext.log(`workspace ${spec} does not exist; using a new one`);
         }
-        const last = wm.get_workspace_by_index(n - 1);
-        if (this._isEmpty(last) && !this._isReserved(last))
-            return last;
+        // The one in view, else the last one (with dynamic workspaces there is
+        // always an empty last one), else a new one at the end.
+        for (const ws of [wm.get_active_workspace(), wm.get_workspace_by_index(n - 1)]) {
+            if (this._isEmpty(ws) && !this._isReserved(ws))
+                return ws;
+        }
         return wm.append_new_workspace(false, time);
     }
 
+    // Windows kept out of the taskbar, such as the desktop-icons extension's
+    // one per monitor, sit on whichever workspace is in view; they don't make
+    // it occupied.
     _isEmpty(ws) {
-        return ws.list_windows().every(w =>
-            w.is_on_all_workspaces() || w.get_window_type() !== Meta.WindowType.NORMAL);
+        return ws.list_windows().every(w => w.is_on_all_workspaces() ||
+            w.get_window_type() !== Meta.WindowType.NORMAL || w.is_skip_taskbar());
     }
 
     _isReserved(ws) {
