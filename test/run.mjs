@@ -961,7 +961,8 @@ const scenarios = {
 
         env.files[CONFIG_PATH] = good;
         env.other.full = true;
-        throws('nothing to save', () => env.dbusCall('Capture', false), /no windows to save; 1 window skipped/);
+        new env.Win({cls: 'gjs', skipTaskbar: true});   // desktop icons: neither saved nor counted
+        throws('nothing to save', () => env.dbusCall('Capture', false), /no windows to save; 1 window skipped \(launched/);
         noLeaks('captureFailures', env);
     },
 
@@ -1018,6 +1019,7 @@ const scenarios = {
         const gedit = new env.Win({cls: 'org.gnome.gedit'});
         gedit.rect = {x: 2600, y: 100, width: 700, height: 500};
         new env.Win({cls: 'weird-tool'});
+        new env.Win({cls: 'gjs', skipTaskbar: true});   // desktop icons: neither saved nor counted
         const out = JSON.parse(env.dbusCall('SaveLayout', '  ', true));
         eq('launched by app ID, matched exactly; sticky and window-backed left out', out.layouts['Other + Text Editor'].items, [
             {app: 'other', match: '^other$', slot: {monitor: 'centre', x: 440, y: 268, width: 800, height: 600}},

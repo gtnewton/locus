@@ -173,8 +173,10 @@ export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_
 
     let nextSeq = 1;
     class Win extends Emitter {
-        constructor({cls = '', title = '', type = 0, ws = wm.active, actor = true, client = 0} = {}) {
+        constructor({cls = '', title = '', type = 0, ws = wm.active, actor = true, client = 0,
+            skipTaskbar = false} = {}) {
             super();
+            this.skipTaskbar = skipTaskbar;
             this.seq = nextSeq++;
             this.client = client;   // Meta.WindowClientType: 0 Wayland, 1 X11
             this.cls = cls;
@@ -287,6 +289,10 @@ export function makeEnv({legacy = true, files = {}, apps = [], monitors = THREE_
 
         is_fullscreen() {
             return this.full;
+        }
+
+        is_skip_taskbar() {
+            return this.skipTaskbar;
         }
 
         unmake_fullscreen() {

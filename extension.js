@@ -188,6 +188,16 @@ function isSticky(win) {
     return stickyKnown(win) && win.is_on_all_workspaces();
 }
 
+// A window a user would save the place of: an ordinary one with a class,
+// shown in the taskbar. Windows kept out of the taskbar (the desktop-icons
+// extension's one per monitor, a drop-down terminal) are no one's to arrange,
+// so saving ignores them without counting them as skipped; alt-tab
+// (altTab.js) leaves them out the same way.
+function saveable(win) {
+    return win.get_window_type() === Meta.WindowType.NORMAL && win.get_wm_class() &&
+        !win.is_skip_taskbar();
+}
+
 // 1280 → 1280; "50%" of 2560 → 1280.
 function resolveLength(v, total) {
     if (typeof v === 'string' && v.trim().endsWith('%'))
@@ -518,7 +528,7 @@ export default class Locus extends Extension {
         const added = [];
         let skipped = 0;
         const wins = global.display.list_all_windows()
-            .filter(w => w.get_window_type() === Meta.WindowType.NORMAL && w.get_wm_class())
+            .filter(saveable)
             .sort((a, b) => a.get_stable_sequence() - b.get_stable_sequence());
         for (const win of wins) {
             const st = this._tracked.get(win);
@@ -627,8 +637,7 @@ export default class Locus extends Extension {
         const names = [];
         let skipped = 0;
         const wins = global.workspace_manager.get_active_workspace().list_windows()
-            .filter(w => w.get_window_type() === Meta.WindowType.NORMAL &&
-                w.get_wm_class() && !isSticky(w) && !this._tracked.get(w)?.slot?.sticky)
+            .filter(w => saveable(w) && !isSticky(w) && !this._tracked.get(w)?.slot?.sticky)
             .sort((a, b) => a.get_stable_sequence() - b.get_stable_sequence());
         for (const win of wins) {
             const st = this._tracked.get(win);
