@@ -24,7 +24,8 @@ Then log out and back in. A grid icon appears in the top bar: go to step 6,
 
 [`install.sh`](install.sh) checks that your GNOME version is supported,
 downloads the latest release, installs it, and switches it on from the next
-login. To read it before running it:
+login. If extensions are switched off for your account, it asks whether to
+switch them on. It ends with what to do next. To read it before running it:
 
 ```
 curl -fsSLO https://raw.githubusercontent.com/gtnewton/locus/main/install.sh
@@ -161,9 +162,16 @@ journalctl --user -b | grep -i locus
 ## Removing Locus
 
 ```
-gnome-extensions disable locus@gtnewton.github.io
+curl -fsSL https://raw.githubusercontent.com/gtnewton/locus/main/install.sh | bash -s -- --uninstall
+```
+
+(or `bash install.sh --uninstall`). This also works before you've logged out
+and back in after installing, and takes Locus out of GNOME's list of enabled
+extensions. By hand, once Locus is running:
+
+```
 gnome-extensions uninstall locus@gtnewton.github.io
 ```
 
-Your config in `~/.config/locus/` is left behind. Delete that folder too if you
-don't want it.
+Either way, your config in `~/.config/locus/` is left behind. Delete that
+folder too if you don't want it.
