@@ -1,25 +1,15 @@
 # Locus
 
-**Every window in its place, every time you log in.**
-
-If you run GNOME across more than one monitor, you know the routine. You log in, and your mail lands on the wrong screen, chat opens at whatever size it fancies, and the browser sits on top of the editor. You drag everything back where it belongs. Tomorrow you do it again.
-
-Locus does the dragging for you. Arrange your windows the way you like them once, choose **Save window positions as rules**, and from then on Locus puts each app's windows back there as they open. It can also start a whole set of apps at once, say an editor, a browser and a couple of terminals for one project, on a workspace of their own and laid out the way you like. When you're done, it closes the set in one go.
-
-Only one monitor? It's for you too, if you have firm views on exactly where every window goes, down to the pixel.
-
-To try it, install it (below), launch one of the built-in examples from its menu in the top bar, then choose **Edit config…** to make your own. Everything after this point is the detail.
-
-## What it does
-
 A GNOME Shell extension (`locus@gtnewton.github.io`) for Wayland, GNOME 46–51. It does two things:
 
-- **Passive rules:** when a chosen app opens a window, it puts the window at a fixed position and size, or maximizes it on a given monitor.
-- **Layouts:** a named set of apps, launched together onto one workspace and placed. Each running copy is an *instance* that can be closed or released as a unit.
+- **Passive rules:** when a window of a chosen app opens, Locus moves it to a fixed position and size, or maximises it, on a given monitor.
+- **Layouts:** a named set of apps that Locus launches together onto one workspace and places. Each running copy is an *instance*, which can be closed or released as a unit.
 
-Layouts are launched and closed from a top-bar menu or over D-Bus. Some can start at login.
+Rules and layouts are written in `~/.config/locus/config.json`, by hand or saved from where your windows are now. Layouts are launched and closed from a menu in the top bar or over D-Bus, and can start at login.
 
-On Wayland, only the compositor can place a top-level window, so this has to run inside the shell. `wmctrl`, `xdotool` and `--geometry` don't work.
+On Wayland only the compositor can place a top-level window, so this has to run inside the shell. `wmctrl`, `xdotool` and `--geometry` don't work.
+
+To try it, install it (below), launch one of the built-in example layouts from the top-bar menu, then use **Edit config…** to write your own.
 
 ## Files
 

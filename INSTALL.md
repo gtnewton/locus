@@ -2,9 +2,9 @@
 
 Build @BUILD@.
 
-Locus is a GNOME Shell extension that puts your windows where you want them,
-every time they open, and launches named sets of apps onto their own workspace.
-This folder has everything you need:
+Locus is a GNOME Shell extension that places chosen apps' windows at fixed
+positions as they open, and launches named sets of apps onto their own
+workspace. This folder holds:
 
 - `locus@gtnewton.github.io.shell-extension.zip`: the extension. **Don't unzip
   it**; GNOME installs it as it is.
