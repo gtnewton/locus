@@ -22,14 +22,18 @@ To try it, install it (below), launch one of the built-in example layouts from t
 
 ## Install or update
 
+See [INSTALL.md](INSTALL.md): get the zip from the [latest release](https://github.com/gtnewton/locus/releases/latest) or build it, install it with `gnome-extensions`, log out and back in, enable it.
+
+Working on the code:
+
 ```
 ./build.sh
 gnome-extensions install --force dist/locus@gtnewton.github.io.shell-extension.zip
 ```
 
-`build.sh` also makes `dist/locus-<commit>.zip`: a folder holding the extension zip, `INSTALL.md` as its `README.md` (copy-paste install steps for another machine), and this file as `REFERENCE.md`. A `-dirty` suffix means it was built from uncommitted changes.
+After a **code change** (`extension.js`, `metadata.json`, `default-config.json`), log out and back in. The shell caches ES modules, so disabling and re-enabling does not load new code.
 
-After a **code change** (`extension.js`, `metadata.json`, `default-config.json`), log out and back in. The shell caches ES modules, so disabling and re-enabling does not load new code. A newly installed extension isn't visible until the next login either. Enable it with `gnome-extensions enable locus@gtnewton.github.io`.
+`build.sh` also makes `dist/locus-<commit>.zip` if `zip` is installed: a folder to carry to another machine, holding the extension zip, `INSTALL.md` as its `README.md` with the build stamped at the top, and this file as `REFERENCE.md`. A `-dirty` suffix means it was built from uncommitted changes.
 
 ## First run
 

@@ -1,18 +1,11 @@
 # Locus: install
 
-Build @BUILD@.
-
 Locus is a GNOME Shell extension that places chosen apps' windows at fixed
 positions as they open, and launches named sets of apps onto their own
-workspace. This folder holds:
+workspace. It isn't on extensions.gnome.org, so it is installed from a zip
+with the `gnome-extensions` command, which comes with GNOME.
 
-- `locus@gtnewton.github.io.shell-extension.zip`: the extension. **Don't unzip
-  it**; GNOME installs it as it is.
-- `README.md`: this file.
-- `REFERENCE.md`: the full manual (config format, menu, D-Bus commands,
-  known limitations).
-
-Every command below is run in a terminal, in this folder.
+Run every command below in a terminal.
 
 ## 1. Check your desktop
 
@@ -22,22 +15,33 @@ echo "$XDG_SESSION_TYPE"
 ```
 
 You need GNOME Shell **46 to 51**, and the second line must say **wayland**.
-Locus has been tested most on GNOME 46.
+Locus has been used on GNOME 46 and 50, and loaded without errors on 49.
+GNOME 47, 48 and 51 are listed because nothing Locus uses changed in them, but
+it hasn't been run on them.
 
-## 2. Remove any other copy of Locus
+## 2. Get the zip
 
-```
-gnome-extensions list | grep -i locus
-```
+You need `locus@gtnewton.github.io.shell-extension.zip`. **Don't unzip it**;
+GNOME installs it as it is. Any one of these:
 
-If this prints anything other than `locus@gtnewton.github.io`, two copies
-would fight over your windows. Switch off and remove each other one, putting
-its name in place of `OTHER`:
+- **Latest release:**
 
-```
-gnome-extensions disable OTHER
-gnome-extensions uninstall OTHER
-```
+  ```
+  wget https://github.com/gtnewton/locus/releases/latest/download/locus@gtnewton.github.io.shell-extension.zip
+  ```
+
+- **From source:**
+
+  ```
+  git clone https://github.com/gtnewton/locus.git
+  cd locus
+  ./build.sh
+  cd dist
+  ```
+
+- **A folder someone gave you:** it holds the zip already.
+
+Run the rest of the commands in the folder that holds the zip.
 
 ## 3. Install
 
@@ -52,15 +56,13 @@ new version of one, at login. Switching it off and on doesn't load new code.
 
 ## 5. Switch it on
 
-After logging back in, open a terminal in this folder again:
-
 ```
 gnome-extensions enable locus@gtnewton.github.io
-gnome-extensions info locus@gtnewton.github.io | grep State
+gnome-extensions info locus@gtnewton.github.io | grep -E 'Version|State'
 ```
 
 The second command should print `State: ACTIVE`, and a grid icon appears in
-the top bar. If it prints `ERROR`, see "If something goes wrong" below.
+the top bar. If it doesn't, see "If something goes wrong" below.
 
 ## 6. Try it
 
@@ -77,19 +79,25 @@ Click the grid icon.
   you're looking at into a layout under **Launch**, named after its apps
   unless you type a name. Tick **One-click Close in the menu** for a single
   Close item once it's running, and untick **Ask before closing** to skip the
-  confirmation. It's saved in `~/.config/locus/config.json`. `REFERENCE.md`
-  explains what it can and can't work out on its own (for example, which
-  project a VS Code window had open).
+  confirmation. The manual explains what it can and can't work out on its own
+  (for example, which project a VS Code window had open).
 - **Edit config…:** opens `~/.config/locus/config.json` to change rules and
   layouts by hand (creating it from the examples the first time). Save it,
-  then choose **Reload config**. `REFERENCE.md` describes the format.
+  then choose **Reload config**.
+
+The manual is the project's
+[README](https://github.com/gtnewton/locus#readme) (`REFERENCE.md` in a
+folder someone gave you). It covers the config format, the menu, D-Bus
+commands and known limitations.
 
 If you already have `~/.config/locus/config.json`, it's used as it is.
 Installing or updating Locus never changes it.
 
-## Updating to a newer build
+## Updating
 
-Do steps 3 and 4 with the new folder. There's no need to switch it on again.
+Get the new zip, then do steps 3 and 4. There's no need to switch it on again.
+To hear about new versions, use **Watch → Custom → Releases** on the GitHub
+page.
 
 ## If something goes wrong
 
@@ -99,10 +107,21 @@ What Locus has logged since you logged in:
 journalctl --user -b | grep -i locus
 ```
 
-- `State: ERROR`, or no grid icon: the log usually names the problem.
+- `Extension “locus@gtnewton.github.io” does not exist` from step 5: you
+  haven't logged out and back in since installing.
+- Enabling seems to do nothing: extensions may be switched off as a whole
+  (the main switch in the Extensions app). If
+  `gsettings get org.gnome.shell disable-user-extensions` prints `true`, turn
+  them back on:
+
+  ```
+  gsettings set org.gnome.shell disable-user-extensions false
+  ```
+
+- `State: ERROR`: the log usually names the problem.
 - **VS Code or another Electron app jumps when clicked:** that's a known
   issue when it runs natively on Wayland. Locus tells you when it sees it.
-  See "Known limitations" in `REFERENCE.md` for the fix.
+  See "Known limitations" in the manual for the fix.
 - The menu shows an error about `config.json`: the file isn't valid JSON.
   Choose **Edit config…** to fix it, or restore a `.bak` from
   `~/.config/locus/`.

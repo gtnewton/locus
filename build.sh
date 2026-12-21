@@ -18,6 +18,12 @@ gnome-extensions pack --force --out-dir="${out}" \
     --extra-source=default-config.json \
     "${root}"
 
+if ! command -v zip > /dev/null; then
+    echo "zip is not installed: built ${ext_zip} only, without the bundle for other machines" >&2
+    ls -l "${ext_zip}"
+    exit 0
+fi
+
 # The bundle is named after the commit, with "-dirty" if the files that go
 # into the extension or the bundle differ from it.
 rev="$(git -C "${root}" rev-parse --short HEAD)"
@@ -32,8 +38,12 @@ stage="$(mktemp -d)"
 trap 'rm -rf "${stage}"' EXIT
 mkdir "${stage}/${name}"
 cp "${ext_zip}" "${stage}/${name}/"
-sed "s|@BUILD@|${rev}${dirty}, $(date '+%Y-%m-%d %H:%M')|" \
-    "${root}/INSTALL.md" > "${stage}/${name}/README.md"
+version="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("version-name", "?"))' "${root}/metadata.json")"
+{
+    head -n 1 "${root}/INSTALL.md"
+    printf '\nVersion %s, build %s, %s.\n' "${version}" "${rev}${dirty}" "$(date '+%Y-%m-%d %H:%M')"
+    tail -n +2 "${root}/INSTALL.md"
+} > "${stage}/${name}/README.md"
 cp "${root}/README.md" "${stage}/${name}/REFERENCE.md"
 
 rm -f "${out}"/locus-*.zip   # earlier bundles; rebuilt from git if needed
