@@ -13,10 +13,16 @@ ext_zip="${out}/${uuid}.shell-extension.zip"
 
 mkdir -p "${out}"
 # Files other than extension.js, metadata.json, prefs.js and stylesheet.css
-# must be named here or they are left out of the zip.
-gnome-extensions pack --force --out-dir="${out}" \
-    --extra-source=default-config.json \
-    "${root}"
+# must be named here or they are left out of the zip: every other .js module
+# at the top level, and the default config.
+extra=(--extra-source=default-config.json)
+for f in "${root}"/*.js; do
+    case "$(basename "${f}")" in
+        extension.js|prefs.js) ;;
+        *) extra+=("--extra-source=$(basename "${f}")") ;;
+    esac
+done
+gnome-extensions pack --force --out-dir="${out}" "${extra[@]}" "${root}"
 
 if ! command -v zip > /dev/null; then
     echo "zip is not installed: built ${ext_zip} only, without the bundle for other machines" >&2
@@ -29,7 +35,7 @@ fi
 rev="$(git -C "${root}" rev-parse --short HEAD)"
 dirty=""
 if ! git -C "${root}" diff --quiet HEAD -- \
-        extension.js metadata.json default-config.json INSTALL.md README.md; then
+        ./*.js metadata.json default-config.json INSTALL.md README.md; then
     dirty="-dirty"
 fi
 name="locus-${rev}${dirty}"

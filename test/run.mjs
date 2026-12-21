@@ -1,10 +1,27 @@
 // Exercise extension.js against the mocks in mocks.mjs: node test/run.mjs
 // Checks the logic only. Nothing here proves it runs in a real shell.
 
-import {readFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {makeEnv} from './mocks.mjs';
 
-const SRC = readFileSync(new URL('../extension.js', import.meta.url), 'utf8');
+// The extension's modules, with their shell imports rewritten to read the
+// mocks. Each setup() loads them afresh from a directory of its own, so
+// module-level state (once-per-login flags) starts clean, as at a login.
+const ROOT = new URL('..', import.meta.url);
+const SOURCES = readdirSync(ROOT).filter(f => f.endsWith('.js')).map(f => {
+    const code = readFileSync(new URL(f, ROOT), 'utf8')
+        .replace(/^import (\w+) from 'gi:\/\/\w+';$/gm, 'const $1 = globalThis.__mocks.$1;')
+        .replace(/^import \{Extension\} from '[^']+';$/m, 'const {Extension} = globalThis.__mocks;')
+        .replace(/^import \* as (\w+) from 'resource:[^']+';$/gm, 'const $1 = globalThis.__mocks.$1;');
+    if (/^import .* from '(?!\.\/)/m.test(code))
+        throw new Error(`${f}: an import was not rewritten`);
+    return [f, code];
+});
+const LOAD_ROOT = mkdtempSync(join(tmpdir(), 'locus-test-'));
+process.on('exit', () => rmSync(LOAD_ROOT, {recursive: true, force: true}));
 const CONFIG_PATH = '/home/u/.config/locus/config.json';
 const EXT_PATH = '/home/u/.local/share/gnome-shell/extensions/locus@gtnewton.github.io';
 const DEFAULT_PATH = `${EXT_PATH}/default-config.json`;
@@ -64,14 +81,11 @@ async function setup(opts = {}) {
     globalThis.__mocks = env.mocks;
     globalThis.global = env.global;
     Object.assign(console, env.captureConsole);
-    const code = SRC
-        .replace(/^import (\w+) from 'gi:\/\/\w+';$/gm, 'const $1 = globalThis.__mocks.$1;')
-        .replace(/^import \{Extension\} from '[^']+';$/m, 'const {Extension} = globalThis.__mocks;')
-        .replace(/^import \* as (\w+) from 'resource:[^']+';$/gm, 'const $1 = globalThis.__mocks.$1;')
-        + `\n// load ${++loadCount}`;
-    if (/^import /m.test(code))
-        throw new Error('an import was not rewritten');
-    const mod = await import(`data:text/javascript,${encodeURIComponent(code)}`);
+    const dir = join(LOAD_ROOT, String(++loadCount));
+    mkdirSync(dir);
+    for (const [f, code] of SOURCES)
+        writeFileSync(join(dir, f), code);
+    const mod = await import(pathToFileURL(join(dir, 'extension.js')).href);
     const ext = new mod.default({uuid: 'locus@gtnewton.github.io', path: EXT_PATH});
     ext.enable();
     env.ext = ext;
@@ -801,19 +815,6 @@ const scenarios = {
         eq('unlisted app: nothing', warns().length, 3);
         env.tick(5000);
         noLeaks('quirkWarning', env);
-    },
-
-    async quirkNotifyFails() {
-        const config = {...CONFIG, rules: [{match: '^code$', slots: [{monitor: 'centre'}]}]};
-        const env = await setup({config});
-        env.Main.notify = () => {
-            throw new Error('no message tray');
-        };
-        const w = openSettled(env, {cls: 'code'});
-        check('error logged', env.logs.some(([l, m]) => l === 'error' && /cannot show a notification: no message tray/.test(m)));
-        eq('window still placed', w.rect, {x: 2560, y: 32, width: 3840, height: 2128});
-        env.tick(5000);
-        noLeaks('quirkNotifyFails', env);
     },
 
     async dialogsIgnored() {

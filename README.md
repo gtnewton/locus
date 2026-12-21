@@ -15,7 +15,7 @@ To try it, install it (below), launch one of the built-in example layouts from t
 
 | In this repo | Installed at |
 |---|---|
-| `extension.js`, `metadata.json`, `default-config.json` | `~/.local/share/gnome-shell/extensions/locus@gtnewton.github.io/` (via `build.sh` and `gnome-extensions install`) |
+| `*.js` (`extension.js` and its modules), `metadata.json`, `default-config.json` | `~/.local/share/gnome-shell/extensions/locus@gtnewton.github.io/` (via `build.sh` and `gnome-extensions install`) |
 | — | `~/.config/locus/config.json`, your config. Created by **Edit config…** in the menu; until then the built-in `default-config.json` is used |
 | `config.json` | not installed: a fuller example for a three-monitor desktop |
 | `test/` | not installed: Node tests against mocked shell APIs |
@@ -31,7 +31,7 @@ Working on the code:
 gnome-extensions install --force dist/locus@gtnewton.github.io.shell-extension.zip
 ```
 
-After a **code change** (`extension.js`, `metadata.json`, `default-config.json`), log out and back in. The shell caches ES modules, so disabling and re-enabling does not load new code.
+After a **code change** (any `.js` file, `metadata.json`, `default-config.json`), log out and back in. The shell caches ES modules, so disabling and re-enabling does not load new code.
 
 `build.sh` also makes `dist/locus-<commit>.zip` if `zip` is installed: a folder to carry to another machine, holding the extension zip, `INSTALL.md` as its `README.md` with the build stamped at the top, and this file as `REFERENCE.md`. A `-dirty` suffix means it was built from uncommitted changes.
 
@@ -193,7 +193,7 @@ Layout-level keys:
     ```
 
     These are the file names in Microsoft's `.deb` package (checked on Ubuntu 24.04). Other packages may name theirs differently: look in `/usr/share/applications/`. Quit every VS Code window for it to take effect. A plain `code` typed in a terminal doesn't read desktop files: use `alias code='code --ozone-platform=x11'` for that.
-  - Locus warns you when this is happening. When it places a VS Code window that is running natively on Wayland, it logs a warning each time and shows one notification per login naming the fix. The list of apps it knows about is `WAYLAND_QUIRKS` at the top of `extension.js`. An app is added only once it has been seen to misbehave, so Chrome and other Electron apps aren't on it yet.
+  - Locus warns you when this is happening. When it places a VS Code window that is running natively on Wayland, it logs a warning each time and shows one notification per login naming the fix. The list of apps it knows about is `WAYLAND_QUIRKS` at the top of `placement.js`. An app is added only once it has been seen to misbehave, so Chrome and other Electron apps aren't on it yet.
 - Layouts that launch onto `"new"` start one at a time. Each waits until the previous one has a window on its workspace, or until that layout's `claimMs` runs out. This stops two layouts taking the same empty workspace, and stops GNOME removing a reserved workspace while it is still empty.
 - Instances live in the shell's memory. Disabling the extension, or logging out, forgets them. The windows stay where they are. Locking the screen doesn't: Locus stays enabled while the screen is locked (the `unlock-dialog` session mode in `metadata.json`).
 
@@ -269,7 +269,7 @@ If an app moves its window just as the guard runs out (VS Code does this when it
 node test/run.mjs
 ```
 
-These run `extension.js` against the mocks in `test/mocks.mjs`, with a fake clock and a three-monitor layout in Mutter's out-of-order numbering (plus a single 1080p monitor for the built-in default). They check the built-in default and Edit config…, placement, claiming, title waits, the launch queue, Close, Release, Reload, applying rules to windows already open, the known-quirky-app warning, both maximize APIs, the top-bar menu and the Close confirmation, autostart, and locking. They also check that `disable()` leaves no signal handlers, GLib sources, indicator or open dialog behind. They prove the logic, not that it runs in a real shell.
+These run the extension's modules against the mocks in `test/mocks.mjs`, with a fake clock and a three-monitor layout in Mutter's out-of-order numbering (plus a single 1080p monitor for the built-in default). They check the built-in default and Edit config…, placement, claiming, title waits, the launch queue, Close, Release, Reload, applying rules to windows already open, the known-quirky-app warning, both maximize APIs, the top-bar menu and the Close confirmation, autostart, and locking. They also check that `disable()` leaves no signal handlers, GLib sources, indicator or open dialog behind. They prove the logic, not that it runs in a real shell.
 
 ## Licence
 
