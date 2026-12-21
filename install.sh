@@ -200,7 +200,8 @@ if [[ -n "${old_version}" ]] && shell_knows; then
     echo "  ${step}. Log out and back in. Until then the old version keeps running:"
     echo "     GNOME loads new extension code only at login."
 else
-    echo "  ${step}. Log out and back in. GNOME loads new extensions only at login."
+    echo "  ${step}. Log out and back in (or just log in, if you installed over ssh)."
+    echo "     GNOME loads new extensions only at login."
 fi
 step=$((step + 1))
 if [[ -f "${config_dir}/config.json" ]]; then
