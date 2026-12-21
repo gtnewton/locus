@@ -5,7 +5,38 @@ positions as they open, and launches named sets of apps onto their own
 workspace. It isn't on extensions.gnome.org, so it is installed from a zip
 with the `gnome-extensions` command, which comes with GNOME.
 
-Run every command below in a terminal.
+Run every command below in a terminal, as yourself (not with `sudo`).
+
+## Quick install
+
+```
+curl -fsSL https://raw.githubusercontent.com/gtnewton/locus/main/install.sh | bash
+```
+
+or, if `curl` isn't installed (it isn't by default on Ubuntu):
+
+```
+wget -qO- https://raw.githubusercontent.com/gtnewton/locus/main/install.sh | bash
+```
+
+Then log out and back in. A grid icon appears in the top bar: go to step 6,
+"Try it". The same command updates an installed copy.
+
+[`install.sh`](install.sh) checks that your GNOME version is supported,
+downloads the latest release, installs it, and switches it on from the next
+login. To read it before running it:
+
+```
+curl -fsSLO https://raw.githubusercontent.com/gtnewton/locus/main/install.sh
+less install.sh
+bash install.sh
+```
+
+`bash install.sh --dry-run` checks and downloads but changes nothing. From a
+clone, `./build.sh && ./install.sh --zip dist/locus@gtnewton.github.io.shell-extension.zip`
+installs what you built.
+
+The steps below do the same by hand.
 
 ## 1. Check your desktop
 
@@ -95,7 +126,8 @@ Installing or updating Locus never changes it.
 
 ## Updating
 
-Get the new zip, then do steps 3 and 4. There's no need to switch it on again.
+Run the quick install command again, or get the new zip and do steps 3 and 4.
+There's no need to switch it on again.
 To hear about new versions, use **Watch → Custom → Releases** on the GitHub
 page.
 

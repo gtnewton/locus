@@ -22,7 +22,11 @@ To try it, install it (below), launch one of the built-in example layouts from t
 
 ## Install or update
 
-See [INSTALL.md](INSTALL.md): get the zip from the [latest release](https://github.com/gtnewton/locus/releases/latest) or build it, install it with `gnome-extensions`, log out and back in, enable it.
+```
+curl -fsSL https://raw.githubusercontent.com/gtnewton/locus/main/install.sh | bash
+```
+
+(or `wget -qO- … | bash` with the same URL), then log out and back in. [INSTALL.md](INSTALL.md) explains what that does, and how to do it by hand.
 
 Working on the code:
 
